@@ -27,7 +27,7 @@ function _renderFtpResults(rows) {
           data-user="${escAttr(r.username)}" data-pass="${escAttr(dispPw)}"
           data-domain="" data-credtype="${escAttr(dispCtype)}">&#10063;</button>
         <button class="copy-btn" onclick="copyDup(this)"
-          data-user="${escAttr(r.username)}" data-pass="${escAttr(dispPw)}" data-domain="">&#10064;</button>
+          data-user="${escAttr(r.username)}" data-pass="${escAttr(dispPw)}" data-domain="" data-credtype="${escAttr(dispCtype)}">&#10064;</button>
       </td>
     </tr>`;
   }

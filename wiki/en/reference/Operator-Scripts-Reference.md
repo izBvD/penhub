@@ -106,11 +106,14 @@ On demand, the script automatically pulls and mutates every login in the project
 | `-sa SEP`  | Cut the last `SEP` (separator) on the right and everything after it |
 | `-b N`     | Cut exactly N characters from the left           |
 | `-a N`     | Cut exactly N characters from the right          |
+| `--add-original` | Additionally run logins **without any strip** (as if `-a/-b/-sb/-sa` were not given) and merge the result |
+| `--additional-rule "RULE"` | One more set of strip flags in quotes, e.g. `--additional-rule "-b 2 -a 1"` (initials on both left and right). Repeatable |
 | `--offline-file PATH` | Take logins from a local file (one per line), **without hitting the API**. No config/server needed; same mutations. Output filenames come from `-ws` or the input file name. |
+
 
 Produces two files:
 - **`<ws>_base.txt`** — unique plaintext passwords (incl. bruteforced) + logins + domains (lowercased) + DPAPI logins/passwords.
-- **`<ws>_mutated.txt`** — login mutations: cut (`-sb/-sa/-b/-a`) → EN→RU transliteration (branching, cap 8) → "typed on an English keyboard layout" → case variants → tails from charset `0-9!@#$%&*_-.` (1/2/3 chars) + years `1970..now` → external `LC_ALL=C sort -u`.
+- **`<ws>_mutated.txt`** — all login mutations.
 
 Feed the resulting dictionary to hashcat together with the project's uncracked hashes (the **↓ HASHES.TXT** button in HashKiller):
 

@@ -1,13 +1,18 @@
+// Smart-copy: wrap each entity (login, domain, password) in single quotes.
+// Exception: a hash password is copied verbatim, without quotes.
 function copyUpd(btn) {
   const u = btn.dataset.user || '', p = btn.dataset.pass || '', d = btn.dataset.domain || '';
-  const flag = btn.dataset.credtype === 'hash' ? '-H' : '-p';
-  _copyText(d ? `-u ${u} ${flag} ${p} -d ${d}` : `-u ${u} ${flag} ${p}`);
+  const isHash = btn.dataset.credtype === 'hash';
+  const flag = isHash ? '-H' : '-p';
+  const pOut = isHash ? p : `'${p}'`;
+  _copyText(d ? `-u '${u}' ${flag} ${pOut} -d '${d}'` : `-u '${u}' ${flag} ${pOut}`);
   _flashCopy(btn);
 }
 
 function copyDup(btn) {
   const u = btn.dataset.user || '', p = btn.dataset.pass || '', d = btn.dataset.domain || '';
-  _copyText(d ? `${d}\\${u}:${p}` : `\\${u}:${p}`);
+  const pOut = btn.dataset.credtype === 'hash' ? p : `'${p}'`;
+  _copyText(d ? `'${d}'\\'${u}':${pOut}` : `\\'${u}':${pOut}`);
   _flashCopy(btn);
 }
 
@@ -113,7 +118,7 @@ function _copyTd(r, domain, dispPw, dispCtype, allowManage = true) {
       title="${dispCtype === 'hash' ? 'Copy: -u user -H hash -d domain' : 'Copy: -u user -p pass -d domain'}">&#10063;</button>
     <button class="copy-btn" onclick="copyDup(this)"
       data-user="${escAttr(u)}" data-pass="${escAttr(dispPw)}"
-      data-domain="${escAttr(d)}"
+      data-domain="${escAttr(d)}" data-credtype="${escAttr(dispCtype)}"
       title="Copy: domain\\user:pass">&#10064;</button>
     ${manageBtn}
   </td>`;
@@ -133,7 +138,7 @@ function _dpapiCopyTd(r, dispPw) {
       title="Copy: -u user -p pass">&#10063;</button>
     <button class="copy-btn" onclick="copyDup(this)"
       data-user="${escAttr(u)}" data-pass="${escAttr(dispPw)}"
-      data-domain=""
+      data-domain="" data-credtype="plaintext"
       title="Copy: user:pass">&#10064;</button>
     ${manageBtn}
   </td>`;

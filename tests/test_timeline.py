@@ -253,7 +253,9 @@ def test_timeline_download(auth_client):
     assert "tl-dl_timeline.txt" in r.headers["content-disposition"]
     body = r.content.decode("utf-8")
     assert "TIMELINE — tl-dl" in body
-    assert "1. First sync — 2026-07-01 09:12:00 UTC" in body
+    # Relative time only — absolute per-milestone timestamps are omitted.
+    assert "1. First sync" in body
+    assert "2026-07-01 09:12:00 UTC" not in body
     assert "Elapsed from point 1: 2 days 00:00:00" in body
     assert "Total (point 1 → 2): 2 days 00:00:00" in body
     assert "Not reached:" in body

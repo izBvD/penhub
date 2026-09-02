@@ -120,10 +120,10 @@ const RPModule = {
   },
 
   _nodeText(x, y, n) {
-    const dt = n.ts ? formatDate(n.ts) : '';
-    let t = `<text x="${x}" y="${y - 5}" class="rp-map-label">${esc(this._clip(n.label, 34))}</text>`
-          + `<text x="${x}" y="${y + 9}" class="rp-map-time">${esc(dt)} UTC</text>`;
-    if (n.detail) t += `<text x="${x}" y="${y + 22}" class="rp-map-detail">${esc(this._clip(n.detail, 42))}</text>`;
+    // Only relative time is shown (elapsed between nodes + total); absolute
+    // date/time is intentionally omitted to avoid timezone confusion.
+    let t = `<text x="${x}" y="${y - 3}" class="rp-map-label">${esc(this._clip(n.label, 34))}</text>`;
+    if (n.detail) t += `<text x="${x}" y="${y + 12}" class="rp-map-detail">${esc(this._clip(n.detail, 42))}</text>`;
     return t;
   },
 

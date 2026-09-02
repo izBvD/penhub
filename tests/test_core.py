@@ -262,6 +262,27 @@ def test_toolbox_passwords_includes_cracked_custom(auth_client, workspace_id):
                         (workspace_id, NT))
 
 
+def test_toolbox_passwords_includes_non_smb_dpapi(auth_client, workspace_id):
+    """DPAPI passwords are exported regardless of dpapi_type (real nxc types are
+    CREDENTIAL/CHROME/SYSTEM/…, not 'SMB')."""
+    PW = "__dpapi_credential_pw__"
+    with db_cursor() as cur:
+        cur.execute(
+            "INSERT OR IGNORE INTO dpapi_secrets"
+            " (workspace_id, host_ip, dpapi_type, username, password, url, hidden)"
+            " VALUES (?,?,?,?,?,?,0)",
+            (workspace_id, "10.0.0.77", "CREDENTIAL", "dpuser", PW, "http://dp.example"),
+        )
+    try:
+        r = auth_client.get(f"/api/toolbox/passwords?workspace_id={workspace_id}")
+        assert r.status_code == 200
+        assert PW in r.text.splitlines(), "non-SMB DPAPI password must be in passwords export"
+    finally:
+        with db_cursor() as cur:
+            cur.execute("DELETE FROM dpapi_secrets WHERE workspace_id=? AND password=?",
+                        (workspace_id, PW))
+
+
 def test_spray_archive_cracked_custom_goes_to_plaintext(auth_client, workspace_id):
     """A cracked custom-cred hash lands in the plaintext spray pair, not the hash pair."""
     import zipfile
@@ -936,15 +957,17 @@ def test_smart_enrich_never_pairs_wrong_hash(auth_client):
 
 
 def test_smart_enrich_enriches_from_plaintext(auth_client):
-    """Every non-bruteforced plaintext (credentials + custom_credentials)
+    """Every non-bruteforced plaintext (credentials + custom_credentials + DPAPI)
     is hashed to NT and added as a smart pair, even without a matching hash."""
     from collector.nt_hash import nt_hash
     P_SYNC   = "Part2SyncUnique_91!"
     P_CUSTOM = "Part2CustomUnique_91!"
+    P_DPAPI  = "Part2DpapiUnique_91!"
 
     hk_db.init_hk_db()
     hk_db.delete_by_value(P_SYNC)
     hk_db.delete_by_value(P_CUSTOM)
+    hk_db.delete_by_value(P_DPAPI)
 
     creds = [{"proto": "SMB", "domain": "v.local", "username": "p2user",
               "password": P_SYNC, "credtype": "plaintext"}]
@@ -959,14 +982,22 @@ def test_smart_enrich_enriches_from_plaintext(auth_client):
             " VALUES (?,?,?,?,?,?)",
             (ws_id, "HTTP", "custuser", P_CUSTOM, "plaintext", "test"),
         )
+        # DPAPI secret (non-SMB type, always decrypted plaintext) must enrich too.
+        cur.execute(
+            "INSERT OR IGNORE INTO dpapi_secrets"
+            " (workspace_id, host_ip, dpapi_type, username, password, url, hidden)"
+            " VALUES (?,?,?,?,?,?,0)",
+            (ws_id, "10.222.0.9", "CREDENTIAL", "dpuser", P_DPAPI, "http://dp.example"),
+        )
 
     res = hk_db.smart_enrich_workspace(ws_id)
     smart = {(p["nt_hash"], p["plaintext"]) for p in hk_db.get_smart_pairs()}
 
     assert (nt_hash(P_SYNC), P_SYNC) in smart, "plaintext from credentials must be enriched"
     assert (nt_hash(P_CUSTOM), P_CUSTOM) in smart, "plaintext from custom_credentials must be enriched"
+    assert (nt_hash(P_DPAPI), P_DPAPI) in smart, "plaintext from DPAPI secrets must be enriched"
     assert "added" in res and "skipped" in res
-    assert res["added"] >= 2
+    assert res["added"] >= 3
 
 
 def test_smart_enrich_part2_ignores_bruteforced_and_empty(auth_client):

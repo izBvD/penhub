@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -196,12 +197,27 @@ def append_tails(s: str, charset: str, years: list):
 
 def mutate_login(login: str, sb=None, sa=None, b: int = 0, a: int = 0,
                  charset: str = CHARSET_B, years=None):
-    """Полный пайплайн File 2 для одного логина."""
+    """Полный пайплайн File 2 для одного логина.
+
+    Из stem (после стрипа) генерируются:
+      1) сам латинский stem + capitalized (ivanov -> ivanov123, Ivanov123, ...);
+      2) транслит-варианты в раскладке EN (капитализация в русском -> раскладка).
+    Каждая форма обогащается хвостами (append_tails).
+    """
     if years is None:
         years = []
     stem = strip_login(login.lower(), sb, sa, b, a)
     if not stem:
         return
+
+    # 1) Оригинальный латинский stem как есть + его Capitalized-форма.
+    yield from append_tails(stem, charset, years)
+    stem_cap = stem[:1].upper() + stem[1:]
+    if stem_cap != stem:
+        yield from append_tails(stem_cap, charset, years)
+
+    # 2) Транслит -> раскладка (capitalize в русском ДО to_en_layout, чтобы
+    #    заглавная буква давала shift-символ соответствующей клавиши).
     for r in translit_variants(stem):
         forms = [r]
         cap = r[:1].upper() + r[1:]
@@ -283,7 +299,67 @@ def collect_logins(creds: list, custom: list, dpapi: list) -> list:
     return sorted(out)
 
 
+def parse_rule(rule_str: str) -> tuple:
+    """Разобрать строку доп.правила ('-b 2 -a 1', '-sb _ -a 1') в (sb, sa, b, a).
+
+    Поддерживает те же флаги, что и основной запуск: -sb / -sa / -b / -a.
+    Флаги комбинируются (порядок применения задаёт strip_login: sb -> sa -> b -> a).
+    """
+    rp = argparse.ArgumentParser(prog="--additional-rule", add_help=False)
+    rp.add_argument("-sb", default=None)
+    rp.add_argument("-sa", default=None)
+    rp.add_argument("-b", type=int, default=0)
+    rp.add_argument("-a", type=int, default=0)
+    try:
+        ns, extra = rp.parse_known_args(shlex.split(rule_str))
+    except SystemExit:
+        raise SystemExit(f"Некорректное --additional-rule: {rule_str!r}")
+    if extra:
+        raise SystemExit(
+            f"Неизвестные токены в --additional-rule {rule_str!r}: {' '.join(extra)}")
+    return (ns.sb, ns.sa, ns.b, ns.a)
+
+
+def build_rules(args) -> list:
+    """Список стрип-правил (sb, sa, b, a), которые прогоняются по каждому логину.
+
+    - основное правило из -sb/-sa/-b/-a;
+    - --add-original: правило без стрипа (None, None, 0, 0);
+    - каждое --additional-rule: разобранный набор флагов.
+    Дубликаты правил убираются (тот же логин по тому же правилу не гоняется дважды)."""
+    rules = [(args.sb, args.sa, args.b, args.a)]
+    if getattr(args, "add_original", False):
+        rules.append((None, None, 0, 0))
+    for rstr in (getattr(args, "additional_rule", None) or []):
+        rules.append(parse_rule(rstr))
+    seen, uniq = set(), []
+    for r in rules:
+        if r not in seen:
+            seen.add(r)
+            uniq.append(r)
+    return uniq
+
+
+def _glue_additional_rule(argv: list) -> list:
+    """argparse не принимает значение, начинающееся с '-' (напр. '-b 2 -a 1'),
+    как отдельный токен для --additional-rule. Склеиваем
+    '--additional-rule VALUE' -> '--additional-rule=VALUE', чтобы работал
+    привычный синтаксис в кавычках: --additional-rule "-b 2 -a 1"."""
+    out, i = [], 0
+    while i < len(argv):
+        if argv[i] == "--additional-rule" and i + 1 < len(argv):
+            out.append(f"--additional-rule={argv[i + 1]}")
+            i += 2
+        else:
+            out.append(argv[i])
+            i += 1
+    return out
+
+
 def _parse_args(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    argv = _glue_additional_rule(list(argv))
     ap = argparse.ArgumentParser(
         prog="dicgenerat",
         description="Генератор словарей для credential-спрея (сервер PenHub).")
@@ -293,6 +369,11 @@ def _parse_args(argv=None):
     ap.add_argument("-sa", default=None, help="Срезать последний SEP и всё после него")
     ap.add_argument("-b", type=int, default=0, help="Срезать ровно N символов спереди")
     ap.add_argument("-a", type=int, default=0, help="Срезать ровно N символов сзади")
+    ap.add_argument("--add-original", action="store_true",
+                    help="Дополнительно прогнать логины без стрипа (-a/-b/сепараторов) и смержить")
+    ap.add_argument("--additional-rule", action="append", default=None, metavar="RULE",
+                    help='Доп. набор стрип-правил в кавычках, напр. --additional-rule "-b 2 -a 1" '
+                         "(можно указывать несколько раз)")
     ap.add_argument("--offline-file", default=None,
                     help="Взять логины из локального файла (по одному на строку), без обращения к API")
     return ap.parse_args(argv)
@@ -326,17 +407,21 @@ def main(argv=None) -> int:
     base_path = out_dir / f"{ws_name}_base.txt"
     base_path.write_text("\n".join(base) + ("\n" if base else ""), encoding="utf-8")
 
-    # File 2 — mutated (stream to temp, then external sort -u)
+    # File 2 — mutated (stream to temp, then external sort -u).
+    # Все правила (основное + --add-original + --additional-rule) пишутся в один
+    # temp и мержатся/дедуплицируются внешним `sort -u` на диске — память не растёт
+    # даже на больших словарях.
     logins = collect_logins(creds, custom, dpapi)
+    rules = build_rules(args)
     years = years_since(datetime.date.today().year)
     mut_path = out_dir / f"{ws_name}_mutated.txt"
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False,
                                      dir=str(out_dir), suffix=".tmp") as tf:
         tmp_name = tf.name
         for login in logins:
-            for cand in mutate_login(login, args.sb, args.sa, args.b, args.a,
-                                     CHARSET_B, years):
-                tf.write(cand + "\n")
+            for sb, sa, b, a in rules:
+                for cand in mutate_login(login, sb, sa, b, a, CHARSET_B, years):
+                    tf.write(cand + "\n")
     try:
         subprocess.run(["sort", "-u", tmp_name, "-o", str(mut_path)],
                        env={**os.environ, "LC_ALL": "C"}, check=True)

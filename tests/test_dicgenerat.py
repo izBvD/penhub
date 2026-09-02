@@ -257,3 +257,74 @@ def test_offline_logins_get_same_mutations(tmp_path):
     logins = dg.read_offline_logins(str(f))
     muts = list(dg.mutate_login(logins[0], charset="", years=[]))
     assert "fktrcttd" in muts                      # алексеев on EN layout
+
+
+# ── Task 10: original latin stem is enriched (ivanov -> ivanov123) ───────────
+
+def test_mutate_login_emits_original_latin_stem():
+    out = list(dg.mutate_login("ivanov", charset="123", years=["2024"]))
+    assert "ivanov" in out                          # bare latin stem
+    assert "Ivanov" in out                          # capitalized latin stem
+    assert "ivanov1" in out and "Ivanov1" in out    # + charset tails
+    assert "ivanov2024" in out                       # + year tail
+
+
+def test_mutate_login_latin_stem_after_strip():
+    # stem = strip('avivanov', b=2) -> 'ivanov'; latin stem must be the stripped form
+    out = list(dg.mutate_login("avivanov", b=2, charset="", years=[]))
+    assert "ivanov" in out
+    assert "avivanov" not in out
+
+
+def test_mutate_login_keeps_layout_variants():
+    # the translit->layout forms must still be produced alongside the latin stem
+    out = list(dg.mutate_login("boss", charset="", years=[]))
+    assert ",jcc" in out and "<jcc" in out
+    assert "boss" in out and "Boss" in out
+
+
+# ── Task 11: parse_rule / build_rules ────────────────────────────────────────
+
+def test_parse_rule_combines_flags():
+    assert dg.parse_rule("-b 2 -a 1") == (None, None, 2, 1)
+    assert dg.parse_rule("-sb _ -a 1") == ("_", None, 0, 1)
+    assert dg.parse_rule("-sb . -sa @ -b 3 -a 2") == (".", "@", 3, 2)
+
+
+def test_parse_rule_rejects_unknown_token():
+    import pytest
+    with pytest.raises(SystemExit):
+        dg.parse_rule("-x 5")
+
+
+def test_build_rules_main_only():
+    args = dg._parse_args(["-b", "2"])
+    assert dg.build_rules(args) == [(None, None, 2, 0)]
+
+
+def test_build_rules_add_original_and_additional():
+    args = dg._parse_args(["-b", "2", "-a", "1", "--add-original",
+                           "--additional-rule", "-b 2 -a 1",
+                           "--additional-rule", "-sb _"])
+    rules = dg.build_rules(args)
+    assert (None, None, 2, 1) in rules            # main rule
+    assert (None, None, 0, 0) in rules            # --add-original
+    assert ("_", None, 0, 0) in rules             # additional rule
+
+
+def test_build_rules_dedups_identical():
+    # main == '-b 2 -a 1' and an additional rule '-b 2 -a 1' collapse to one
+    args = dg._parse_args(["-b", "2", "-a", "1", "--additional-rule", "-b 2 -a 1"])
+    rules = dg.build_rules(args)
+    assert rules == [(None, None, 2, 1)]
+
+
+def test_additional_rule_space_syntax_parses():
+    # the quoted "-b 2 -a 1" (value starting with '-') must survive argparse
+    args = dg._parse_args(["--additional-rule", "-b 2 -a 1"])
+    assert args.additional_rule == ["-b 2 -a 1"]
+
+
+def test_add_original_flag_default_false():
+    assert dg._parse_args([]).add_original is False
+    assert dg._parse_args(["--add-original"]).add_original is True

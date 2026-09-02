@@ -87,7 +87,7 @@ def _not_pwnd_ip_content(cur, workspace_id: int) -> str:
 
 @router.get("/api/toolbox/logins", dependencies=[Depends(verify_token)])
 def toolbox_logins(workspace_id: int = Query(...)):
-    """All unique logins (credentials + DPAPI SMB + custom_credentials), lowercased, GUEST excluded."""
+    """All unique logins (credentials + DPAPI + custom_credentials), lowercased, GUEST excluded."""
     with db_cursor() as cur:
         cred_rows = cur.execute(f"""
             SELECT username FROM credentials
@@ -95,7 +95,7 @@ def toolbox_logins(workspace_id: int = Query(...)):
         """, (workspace_id,)).fetchall()
         dpapi_rows = cur.execute("""
             SELECT username FROM dpapi_secrets
-            WHERE workspace_id = ? AND dpapi_type = 'SMB'
+            WHERE workspace_id = ?
               AND hidden = 0 AND username IS NOT NULL AND username != ''
         """, (workspace_id,)).fetchall()
         custom_rows = cur.execute("""
@@ -124,15 +124,17 @@ def toolbox_logins(workspace_id: int = Query(...)):
 
 @router.get("/api/toolbox/passwords", dependencies=[Depends(verify_token)])
 def toolbox_passwords(workspace_id: int = Query(...)):
-    """Unique plaintext passwords (credentials + DPAPI SMB + custom_credentials) after HK-brute, GUEST excluded."""
+    """Unique plaintext passwords (credentials + DPAPI + custom_credentials) after HK-brute, GUEST excluded."""
     with db_cursor() as cur:
         cred_rows = [dict(r) for r in cur.execute(f"""
             SELECT DISTINCT username, password, credtype, brutforced FROM credentials
             WHERE workspace_id = ? AND {_GUEST_FILTER}
         """, (workspace_id,)).fetchall()]
+        # All DPAPI secrets regardless of dpapi_type (CREDENTIAL/CHROME/SYSTEM/…),
+        # matching the DPAPI tab, ALL CREDS export and reused-passwords.
         dpapi_rows = cur.execute("""
             SELECT password FROM dpapi_secrets
-            WHERE workspace_id = ? AND dpapi_type = 'SMB'
+            WHERE workspace_id = ?
               AND hidden = 0 AND password IS NOT NULL AND password != ''
         """, (workspace_id,)).fetchall()
         custom_rows = [dict(r) for r in cur.execute("""
@@ -274,7 +276,7 @@ def toolbox_spray_archive(workspace_id: int = Query(...)):
         """, (workspace_id,)).fetchall()]
         dpapi_rows = cur.execute("""
             SELECT username, password FROM dpapi_secrets
-            WHERE workspace_id = ? AND dpapi_type = 'SMB'
+            WHERE workspace_id = ?
               AND hidden = 0 AND username IS NOT NULL AND username != ''
               AND password IS NOT NULL AND password != ''
         """, (workspace_id,)).fetchall()

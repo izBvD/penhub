@@ -133,11 +133,13 @@ def download_timeline(workspace_id: int = Query(...)):
         row = cur.execute("SELECT name FROM workspaces WHERE id=?", (workspace_id,)).fetchone()
         tl = build_timeline(cur, workspace_id)
     ws_name = row["name"] if row else str(workspace_id)
+    # Relative time only: absolute per-milestone timestamps are intentionally
+    # omitted to avoid timezone confusion; elapsed deltas + total are kept.
     lines = [f"TIMELINE — {ws_name}",
              f"Generated: {_fmt_abs(_now())}", ""]
     for i, n in enumerate(tl["nodes"], 1):
         detail = f"  ({n['detail']})" if n["detail"] else ""
-        lines.append(f"{i}. {n['label']} — {_fmt_abs(n['ts'])}{detail}")
+        lines.append(f"{i}. {n['label']}{detail}")
         if n["elapsed_str"]:
             lines.append(f"   Elapsed from point {i - 1}: {n['elapsed_str']}")
     if tl["total_str"]:

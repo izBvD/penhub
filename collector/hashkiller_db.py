@@ -975,8 +975,9 @@ def smart_enrich_workspace(workspace_id: int, workspace_name: str = "",
     SMART ENRICH for a single workspace — plaintext enrichment.
 
     Every distinct non-bruteforced plaintext password in the workspace
-    (credentials + custom_credentials, credtype='plaintext') is hashed to its NT
-    hash locally (collector/nt_hash.py) and recorded as a smart pair. Because the
+    (credentials + custom_credentials, credtype='plaintext'; plus DPAPI secrets,
+    which are always decrypted plaintext) is hashed to its NT hash locally
+    (collector/nt_hash.py) and recorded as a smart pair. Because the
     NT hash is computed from the plaintext, every recorded pair is correct by
     construction — there is no host+login heuristic to verify or reject.
     Empty / sentinel passwords are skipped; brutforced (HK-cracked) values are NOT
@@ -999,7 +1000,12 @@ def smart_enrich_workspace(workspace_id: int, workspace_name: str = "",
             SELECT DISTINCT password AS p FROM custom_credentials
              WHERE workspace_id=? AND credtype='plaintext'
                AND password NOT IN ('', ?)
-        """, (workspace_id, _EMPTY_PASSWORD, workspace_id, _EMPTY_PASSWORD)).fetchall():
+            UNION
+            SELECT DISTINCT password AS p FROM dpapi_secrets
+             WHERE workspace_id=? AND password IS NOT NULL
+               AND password NOT IN ('', ?)
+        """, (workspace_id, _EMPTY_PASSWORD, workspace_id, _EMPTY_PASSWORD,
+              workspace_id, _EMPTY_PASSWORD)).fetchall():
             plain = r["p"]
             pairs.add((nt_hash(plain), plain))
 
