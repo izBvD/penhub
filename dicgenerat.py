@@ -379,7 +379,21 @@ def _glue_additional_rule(argv: list) -> list:
 _SORT_CHUNK_LINES = 1_000_000  # lines held in RAM per chunk during the fallback
 
 
-def _dedup_sort_python(src: str, out_path: Path) -> None:
+def _write_chunk(buf: list, chunk_files: list, out_dir: Path) -> int:
+    """Sort+dedup one in-RAM chunk, write it to a temp .chunk file, return its
+    unique line count."""
+    buf = sorted(set(buf))
+    cf = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", delete=False, dir=str(out_dir), suffix=".chunk")
+    cf.write("\n".join(buf))
+    cf.write("\n" if buf else "")
+    cf.close()
+    chunk_files.append(cf.name)
+    return len(buf)
+
+
+def _dedup_sort_python(src: str, out_path: Path, total_lines: int = 0,
+                       show_progress: bool = False) -> None:
     """Pure-Python external merge sort with dedup — fallback when GNU sort is
     unavailable (e.g. on Windows, where `sort.exe` lacks -u/-o).
 
@@ -387,34 +401,46 @@ def _dedup_sort_python(src: str, out_path: Path) -> None:
     chunk files on disk, then k-way-merged with heapq while dropping duplicates.
     Byte-for-byte order matches `LC_ALL=C sort` because UTF-8 byte order equals
     Unicode code-point order, which is Python's default str ordering.
+
+    Two optional progress bars (only meaningful for this fallback path — GNU sort
+    is a fast black box): "сортировка" over the read/chunk pass (denominator
+    ``total_lines``, the number of lines written to ``src``) and "дедупликация"
+    over the merge pass.
     """
+    sp = Progress(total_lines, label="сортировка") if show_progress else None
     chunk_files: list = []
+    chunk_total = 0
     try:
         with open(src, encoding="utf-8") as f:
-            while True:
-                buf = [ln.rstrip("\n") for ln in _read_n_lines(f, _SORT_CHUNK_LINES)]
-                if not buf:
-                    break
-                buf = sorted(set(buf))
-                cf = tempfile.NamedTemporaryFile(
-                    "w", encoding="utf-8", delete=False,
-                    dir=str(out_path.parent), suffix=".chunk")
-                cf.write("\n".join(buf))
-                cf.write("\n" if buf else "")
-                cf.close()
-                chunk_files.append(cf.name)
+            buf: list = []
+            for line in f:
+                buf.append(line.rstrip("\n"))
+                if sp:
+                    sp.update()
+                if len(buf) >= _SORT_CHUNK_LINES:
+                    chunk_total += _write_chunk(buf, chunk_files, out_path.parent)
+                    buf = []
+            if buf:
+                chunk_total += _write_chunk(buf, chunk_files, out_path.parent)
+        if sp:
+            sp.done()
 
+        mp = Progress(chunk_total, label="дедупликация") if show_progress else None
         handles = [open(cf, encoding="utf-8") for cf in chunk_files]
         try:
             prev = object()  # sentinel that never equals a real line
             with open(out_path, "w", encoding="utf-8") as out:
                 for line in heapq.merge(*(( ln.rstrip("\n") for ln in h) for h in handles)):
+                    if mp:
+                        mp.update()
                     if line != prev:
                         out.write(line + "\n")
                         prev = line
         finally:
             for h in handles:
                 h.close()
+        if mp:
+            mp.done()
     finally:
         for cf in chunk_files:
             try:
@@ -423,26 +449,73 @@ def _dedup_sort_python(src: str, out_path: Path) -> None:
                 pass
 
 
-def _read_n_lines(f, n: int) -> list:
-    out = []
-    for _ in range(n):
-        ln = f.readline()
-        if not ln:
-            break
-        out.append(ln)
-    return out
-
-
-def dedup_sort_file(src: str, out_path: Path) -> None:
+def dedup_sort_file(src: str, out_path: Path, total_lines: int = 0,
+                    show_progress: bool = False) -> None:
     """Unique-sort `src` into `out_path`. Prefer GNU `sort -u` (streams on disk);
-    fall back to a pure-Python external merge sort if GNU sort isn't usable."""
+    fall back to a pure-Python external merge sort if GNU sort isn't usable.
+
+    ``total_lines`` / ``show_progress`` drive a progress bar on the Python
+    fallback only (GNU sort runs silently — it is fast and gives no line counts)."""
     try:
         subprocess.run(["sort", "-u", src, "-o", str(out_path)],
                        env={**os.environ, "LC_ALL": "C"}, check=True,
                        stderr=subprocess.DEVNULL)
     except (OSError, subprocess.CalledProcessError):
         # Windows sort.exe (no -u/-o), or GNU sort missing → Python fallback.
-        _dedup_sort_python(src, out_path)
+        _dedup_sort_python(src, out_path, total_lines=total_lines,
+                           show_progress=show_progress)
+
+
+# ── Progress bar (stdlib-only, works on Windows and Linux terminals) ─────────
+
+class Progress:
+    """Minimal, dependency-free progress indicator for the mutation loop.
+
+    Writes to a stream (stderr by default) so stdout stays clean for piping.
+    Uses only a carriage return (``\\r``) — no ANSI escape codes — because that
+    is the one in-place-update mechanism that behaves identically in cmd.exe,
+    PowerShell, Windows Terminal and every Linux terminal. When the stream is
+    not a TTY (piped / cron), it prints one plain line per 10% milestone instead
+    of spamming carriage returns into a log file.
+    """
+
+    def __init__(self, total: int, label: str = "", stream=None, enabled=None):
+        self.total = max(int(total), 0)
+        self.label = label
+        self.stream = stream if stream is not None else sys.stderr
+        self.n = 0
+        self.width = 30
+        self.is_tty = bool(getattr(self.stream, "isatty", lambda: False)())
+        # On by default; TTY-ness only selects the render style (live bar vs
+        # 10%-milestone lines), not whether progress runs at all.
+        self.enabled = (True if enabled is None else enabled) and self.total > 0
+        self._digits = len(str(self.total))
+        self._last_pct = -1
+        self._rendered = False  # any in-place bar drawn? (guards done() newline)
+
+    def update(self, step: int = 1) -> None:
+        self.n += step
+        if not self.enabled:
+            return
+        pct = self.n * 100 // self.total
+        if pct == self._last_pct:
+            return
+        self._last_pct = pct
+        if self.is_tty:
+            filled = self.width * self.n // self.total
+            bar = "#" * filled + "-" * (self.width - filled)
+            self.stream.write(
+                f"\r[{bar}] {pct:3d}% ({self.n:>{self._digits}}/{self.total}) {self.label}")
+            self.stream.flush()
+            self._rendered = True
+        elif pct and pct % 10 == 0:  # non-TTY: one line per 10% milestone (log-friendly)
+            self.stream.write(f"[*] {pct:3d}% ({self.n}/{self.total}) {self.label}\n")
+            self.stream.flush()
+
+    def done(self) -> None:
+        if self._rendered and self.is_tty:
+            self.stream.write("\n")
+            self.stream.flush()
 
 
 def _parse_args(argv=None):
@@ -465,6 +538,8 @@ def _parse_args(argv=None):
                          "(можно указывать несколько раз)")
     ap.add_argument("--offline-file", default=None,
                     help="Взять логины из локального файла (по одному на строку), без обращения к API")
+    ap.add_argument("--no-progress", action="store_true",
+                    help="Не показывать прогресс-бар")
     return ap.parse_args(argv)
 
 
@@ -504,6 +579,9 @@ def main(argv=None) -> int:
     rules = build_rules(args)
     years = years_since(datetime.date.today().year)
     mut_path = out_dir / f"{ws_name}_mutated.txt"
+    prog = Progress(len(logins), label="логинов",
+                    enabled=False if args.no_progress else None)
+    written = 0
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False,
                                      dir=str(out_dir), suffix=".tmp") as tf:
         tmp_name = tf.name
@@ -511,8 +589,14 @@ def main(argv=None) -> int:
             for sb, sa, b, a in rules:
                 for cand in mutate_login(login, sb, sa, b, a, CHARSET_B, years):
                     tf.write(cand + "\n")
+                    written += 1
+            prog.update()
+    prog.done()
     try:
-        dedup_sort_file(tmp_name, mut_path)
+        # GNU sort runs silently; the Python fallback (Windows / no coreutils)
+        # shows "сортировка" + "дедупликация" progress bars driven by `written`.
+        dedup_sort_file(tmp_name, mut_path, total_lines=written,
+                        show_progress=not args.no_progress)
     finally:
         os.unlink(tmp_name)
 

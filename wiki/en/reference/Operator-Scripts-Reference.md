@@ -109,11 +109,14 @@ On demand, the script automatically pulls and mutates every login in the project
 | `--add-original` | Additionally run logins **without any strip** (as if `-a/-b/-sb/-sa` were not given) and merge the result |
 | `--additional-rule "RULE"` | One more set of strip flags in quotes, e.g. `--additional-rule "-b 2 -a 1"` (initials on both left and right). Repeatable |
 | `--offline-file PATH` | Take logins from a local file (one per line), **without hitting the API**. No config/server needed; same mutations. Output filenames come from `-ws` or the input file name. |
+| `--no-progress` | Suppress the mutation-generation progress bar |
 
 
 Produces two files:
 - **`<ws>_base.txt`** — unique plaintext passwords (incl. bruteforced) + logins + domains (lowercased) + DPAPI logins/passwords.
 - **`<ws>_mutated.txt`** — all login mutations.
+
+Junk DPAPI rows (binary blobs decoded as text — mojibake like `HÝTÄå[ô`, plus CJK ideographs) are dropped: only printable-ASCII and Cyrillic values reach the dictionary. Same policy as the Toolbox exports.
 
 Feed the resulting dictionary to hashcat together with the project's uncracked hashes (the **↓ HASHES.TXT** button in HashKiller):
 
