@@ -376,94 +376,210 @@ def _glue_additional_rule(argv: list) -> list:
 
 # ── On-disk unique sort (memory-bounded, cross-platform) ────────────────────
 
-_SORT_CHUNK_LINES = 1_000_000  # lines held in RAM per chunk during the fallback
+_SORT_CHUNK_LINES = 1_000_000  # lines held in RAM per chunk (bounds memory)
+_MERGE_FANIN = 64              # max chunk files merged (and open) at once (bounds FDs)
 
 
-def _write_chunk(buf: list, chunk_files: list, out_dir: Path) -> int:
-    """Sort+dedup one in-RAM chunk, write it to a temp .chunk file, return its
-    unique line count."""
+def _write_chunk(buf: list, out_dir: Path) -> tuple:
+    """Sort+dedup one in-RAM chunk, write it to a temp .chunk file. Return
+    ``(path, unique_line_count)``."""
     buf = sorted(set(buf))
     cf = tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", delete=False, dir=str(out_dir), suffix=".chunk")
     cf.write("\n".join(buf))
     cf.write("\n" if buf else "")
     cf.close()
-    chunk_files.append(cf.name)
-    return len(buf)
+    return cf.name, len(buf)
+
+
+def _iter_to_chunks(lines, out_dir: Path) -> list:
+    """Stream `lines` into sorted+deduped chunk files on disk. Duplicates are
+    dropped per chunk right away, so nothing piles up in RAM or in one giant
+    intermediate temp file. Returns a list of ``(path, unique_count)`` tuples."""
+    chunks: list = []
+    buf: list = []
+    for line in lines:
+        buf.append(line)
+        if len(buf) >= _SORT_CHUNK_LINES:
+            chunks.append(_write_chunk(buf, out_dir))
+            buf = []
+    if buf:
+        chunks.append(_write_chunk(buf, out_dir))
+    return chunks
+
+
+def _drain(path: str):
+    """Yield the lines of a chunk file, then delete it — so disk is reclaimed
+    progressively as the merge consumes each chunk, not all at the very end."""
+    with open(path, encoding="utf-8") as h:
+        for ln in h:
+            yield ln.rstrip("\n")
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _merge_pass(inputs: list, out_path, dedup: bool = True, progress=None) -> int:
+    """K-way merge `inputs` (``(path, count)`` tuples) into `out_path`, dropping
+    duplicates when `dedup`. Opens at most ``len(inputs)`` files at once, so the
+    caller must keep that within the FD limit. Each input is deleted as it is
+    drained. Returns the number of lines written."""
+    written = 0
+    try:
+        prev = object()  # sentinel that never equals a real line
+        with open(out_path, "w", encoding="utf-8") as out:
+            for line in heapq.merge(*(_drain(p) for p, _ in inputs)):
+                if progress:
+                    progress.update()
+                if not dedup or line != prev:
+                    out.write(line + "\n")
+                    prev = line
+                    written += 1
+    finally:
+        # Safety net: drop any input left undrained (e.g. on an error mid-merge).
+        for p, _ in inputs:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    return written
+
+
+def _merge_chunks(chunks: list, out_path: Path, out_dir: Path,
+                  show_progress: bool = False) -> None:
+    """Merge sorted `chunks` (``(path, count)`` tuples) into `out_path` with
+    dedup, keeping at most ``_MERGE_FANIN`` files open at once. When there are
+    more chunks than that, merge them in rounds of intermediate files first —
+    this bounded fan-in is what avoids EMFILE ("too many open files") on large
+    login lists. The final pass drives a "дедупликация" progress bar."""
+    if not chunks:
+        open(out_path, "w", encoding="utf-8").close()
+        return
+
+    # Collapse to <= _MERGE_FANIN chunks via intermediate merge rounds.
+    while len(chunks) > _MERGE_FANIN:
+        merged: list = []
+        for i in range(0, len(chunks), _MERGE_FANIN):
+            group = chunks[i:i + _MERGE_FANIN]
+            tmp = tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", delete=False,
+                dir=str(out_dir), suffix=".merge")
+            tmp_name = tmp.name
+            tmp.close()
+            count = _merge_pass(group, tmp_name)
+            merged.append((tmp_name, count))
+        chunks = merged
+
+    # Final pass → out_path, progress over the lines read in this pass.
+    final_total = sum(c for _, c in chunks)
+    mp = Progress(final_total, label="дедупликация") if show_progress else None
+    _merge_pass(chunks, str(out_path), progress=mp)
+    if mp:
+        mp.done()
 
 
 def _dedup_sort_python(src: str, out_path: Path, total_lines: int = 0,
                        show_progress: bool = False) -> None:
-    """Pure-Python external merge sort with dedup — fallback when GNU sort is
+    """Pure-Python external merge sort with dedup — used when GNU sort is
     unavailable (e.g. on Windows, where `sort.exe` lacks -u/-o).
 
-    Memory stays bounded to ~_SORT_CHUNK_LINES: the input is split into sorted
-    chunk files on disk, then k-way-merged with heapq while dropping duplicates.
-    Byte-for-byte order matches `LC_ALL=C sort` because UTF-8 byte order equals
-    Unicode code-point order, which is Python's default str ordering.
+    Memory stays bounded to ~_SORT_CHUNK_LINES and open file descriptors to
+    ~_MERGE_FANIN. Byte-for-byte order matches `LC_ALL=C sort` because UTF-8
+    byte order equals Unicode code-point order (Python's default str ordering).
 
-    Two optional progress bars (only meaningful for this fallback path — GNU sort
-    is a fast black box): "сортировка" over the read/chunk pass (denominator
-    ``total_lines``, the number of lines written to ``src``) and "дедупликация"
-    over the merge pass.
-    """
+    Two optional progress bars: "сортировка" over the read/chunk pass
+    (denominator ``total_lines``) and "дедупликация" over the final merge."""
     sp = Progress(total_lines, label="сортировка") if show_progress else None
-    chunk_files: list = []
-    chunk_total = 0
-    try:
+
+    def _lines():
         with open(src, encoding="utf-8") as f:
-            buf: list = []
             for line in f:
-                buf.append(line.rstrip("\n"))
                 if sp:
                     sp.update()
-                if len(buf) >= _SORT_CHUNK_LINES:
-                    chunk_total += _write_chunk(buf, chunk_files, out_path.parent)
-                    buf = []
-            if buf:
-                chunk_total += _write_chunk(buf, chunk_files, out_path.parent)
-        if sp:
-            sp.done()
+                yield line.rstrip("\n")
 
-        mp = Progress(chunk_total, label="дедупликация") if show_progress else None
-        handles = [open(cf, encoding="utf-8") for cf in chunk_files]
+    chunks = _iter_to_chunks(_lines(), out_path.parent)
+    if sp:
+        sp.done()
+    _merge_chunks(chunks, out_path, out_path.parent, show_progress=show_progress)
+
+
+_GNU_SORT = None
+
+
+def _have_gnu_sort() -> bool:
+    """True iff GNU coreutils `sort` is on PATH (cached for the process). Only
+    GNU sort gives us the `-u`/`-o` + stdin streaming we rely on; Windows
+    `sort.exe` and busybox do not qualify → we use the Python external sort."""
+    global _GNU_SORT
+    if _GNU_SORT is None:
         try:
-            prev = object()  # sentinel that never equals a real line
-            with open(out_path, "w", encoding="utf-8") as out:
-                for line in heapq.merge(*(( ln.rstrip("\n") for ln in h) for h in handles)):
-                    if mp:
-                        mp.update()
-                    if line != prev:
-                        out.write(line + "\n")
-                        prev = line
-        finally:
-            for h in handles:
-                h.close()
-        if mp:
-            mp.done()
+            r = subprocess.run(
+                ["sort", "--version"], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+            out = (r.stdout or b"").lower()
+            _GNU_SORT = r.returncode == 0 and (b"coreutils" in out or b"gnu" in out)
+        except (OSError, subprocess.SubprocessError):
+            _GNU_SORT = False
+    return _GNU_SORT
+
+
+def _sort_stream_gnu(lines, out_path: Path) -> None:
+    """Feed `lines` straight into `sort -u` over a pipe (no giant temp file on
+    disk) and let GNU sort do the external, memory- and FD-bounded merge into
+    `out_path`."""
+    p = subprocess.Popen(
+        ["sort", "-u", "-o", str(out_path)], stdin=subprocess.PIPE,
+        encoding="utf-8", env={**os.environ, "LC_ALL": "C"})
+    try:
+        w = p.stdin
+        for line in lines:
+            w.write(line)
+            w.write("\n")
     finally:
-        for cf in chunk_files:
-            try:
-                os.unlink(cf)
-            except OSError:
-                pass
+        if p.stdin is not None:
+            p.stdin.close()
+    rc = p.wait()
+    if rc != 0:
+        raise RuntimeError(f"external sort failed (exit {rc})")
+
+
+def write_sorted_unique(lines, out_path: Path, out_dir: Path,
+                        show_progress: bool = False) -> None:
+    """Consume the `lines` iterable once and write a sorted, de-duplicated file
+    to `out_path`. Uses GNU `sort -u` streamed over a pipe when available (fast,
+    no intermediate temp file); otherwise a pure-Python external merge sort with
+    bounded memory, bounded open FDs and progressive chunk deletion. Either way
+    peak disk stays close to the size of the unique output — no full copy of the
+    raw (duplicate-heavy) candidate stream is ever materialised."""
+    if _have_gnu_sort():
+        _sort_stream_gnu(lines, out_path)
+    else:
+        chunks = _iter_to_chunks(lines, out_dir)
+        _merge_chunks(chunks, out_path, out_dir, show_progress=show_progress)
 
 
 def dedup_sort_file(src: str, out_path: Path, total_lines: int = 0,
                     show_progress: bool = False) -> None:
-    """Unique-sort `src` into `out_path`. Prefer GNU `sort -u` (streams on disk);
-    fall back to a pure-Python external merge sort if GNU sort isn't usable.
+    """Unique-sort an existing file `src` into `out_path`. Streams the file
+    through ``write_sorted_unique`` so it shares the GNU/Python code paths.
 
-    ``total_lines`` / ``show_progress`` drive a progress bar on the Python
-    fallback only (GNU sort runs silently — it is fast and gives no line counts)."""
-    try:
-        subprocess.run(["sort", "-u", src, "-o", str(out_path)],
-                       env={**os.environ, "LC_ALL": "C"}, check=True,
-                       stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.CalledProcessError):
-        # Windows sort.exe (no -u/-o), or GNU sort missing → Python fallback.
-        _dedup_sort_python(src, out_path, total_lines=total_lines,
-                           show_progress=show_progress)
+    ``total_lines`` / ``show_progress`` drive a "сортировка" progress bar over
+    the read pass (plus "дедупликация" on the Python path)."""
+    sp = Progress(total_lines, label="сортировка") if show_progress else None
+
+    def _lines():
+        with open(src, encoding="utf-8") as f:
+            for line in f:
+                if sp:
+                    sp.update()
+                yield line.rstrip("\n")
+
+    write_sorted_unique(_lines(), out_path, out_path.parent,
+                        show_progress=show_progress)
+    if sp:
+        sp.done()
 
 
 # ── Progress bar (stdlib-only, works on Windows and Linux terminals) ─────────
@@ -571,34 +687,30 @@ def main(argv=None) -> int:
     base_path = out_dir / f"{ws_name}_base.txt"
     base_path.write_text("\n".join(base) + ("\n" if base else ""), encoding="utf-8")
 
-    # File 2 — mutated (stream to temp, then unique-sort on disk).
-    # Все правила (основное + --add-original + --additional-rule) пишутся в один
-    # temp и мержатся/дедуплицируются на диске (GNU `sort -u`, а если его нет —
-    # чистый Python external merge sort) — память не растёт даже на больших словарях.
+    # File 2 — mutated. Candidates (основное правило + --add-original +
+    # --additional-rule) стримятся напрямую в unique-sort (GNU `sort -u` через
+    # pipe, либо чистый Python external merge sort) — БЕЗ гигантского
+    # промежуточного temp-файла, поэтому и память, и место на диске остаются
+    # ограниченными даже на очень больших списках логинов.
     logins = collect_logins(creds, custom, dpapi)
     rules = build_rules(args)
     years = years_since(datetime.date.today().year)
     mut_path = out_dir / f"{ws_name}_mutated.txt"
     prog = Progress(len(logins), label="логинов",
                     enabled=False if args.no_progress else None)
-    written = 0
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False,
-                                     dir=str(out_dir), suffix=".tmp") as tf:
-        tmp_name = tf.name
+
+    def _candidates():
         for login in logins:
             for sb, sa, b, a in rules:
                 for cand in mutate_login(login, sb, sa, b, a, CHARSET_B, years):
-                    tf.write(cand + "\n")
-                    written += 1
+                    yield cand
             prog.update()
-    prog.done()
-    try:
-        # GNU sort runs silently; the Python fallback (Windows / no coreutils)
-        # shows "сортировка" + "дедупликация" progress bars driven by `written`.
-        dedup_sort_file(tmp_name, mut_path, total_lines=written,
+
+    # "логинов" progress advances as the generator is consumed (during chunking,
+    # or while feeding GNU sort); "дедупликация" shows on the Python merge path.
+    write_sorted_unique(_candidates(), mut_path, out_dir,
                         show_progress=not args.no_progress)
-    finally:
-        os.unlink(tmp_name)
+    prog.done()
 
     def _count(p):
         with open(p, encoding="utf-8") as f:
