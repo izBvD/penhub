@@ -328,3 +328,105 @@ def test_additional_rule_space_syntax_parses():
 def test_add_original_flag_default_false():
     assert dg._parse_args([]).add_original is False
     assert dg._parse_args(["--add-original"]).add_original is True
+
+
+# ── Mojibake / CJK filter (matches server collector.core.secret_filter) ──────
+
+def test_is_clean_secret_drops_junk_keeps_ascii_and_cyrillic():
+    junk = [
+        "H\u00ddT\u00c4\u00e5[\u00f4",
+        "+\u00a9x[\u00a5.D\u00f8\u00d7\u00dc \u00c3\u00bd",
+        "\u00c6|\u00daV\u00cb\u00ee\u00f6\u00dfY9",
+        "\u5bc6\u7801123",          # CJK 密码123
+        "caf\u00e9",                # accented latin
+        "",                          # empty
+    ]
+    for s in junk:
+        assert dg.is_clean_secret(s) is False
+    for s in ["Summer2024!", "admin", "\u041f\u0430\u0440\u043e\u043b\u044c123"]:
+        assert dg.is_clean_secret(s) is True
+
+
+def test_build_base_drops_dpapi_mojibake():
+    JUNK = "H\u00ddT\u00c4\u00e5[\u00f4"
+    dpapi = [
+        {"username": "dp_user", "password": "CleanPass1"},
+        {"username": "blob_user", "password": JUNK},
+        {"username": JUNK, "password": "AlsoClean2"},
+    ]
+    out = dg.build_base([], [], dpapi)
+    assert "CleanPass1" in out and "AlsoClean2" in out
+    assert JUNK not in out          # neither the junk password nor the junk login
+
+
+def test_collect_logins_drops_mojibake_username():
+    JUNK = "\u00c6|\u00daV\u00cb"
+    creds = [{"username": "epifanov"}, {"username": JUNK}]
+    assert dg.collect_logins(creds, [], []) == ["epifanov"]
+
+
+# ── Cross-platform unique-sort (GNU sort or Python fallback) ─────────────────
+
+def test_dedup_sort_file_sorts_and_dedups(tmp_path):
+    from pathlib import Path
+    src = tmp_path / "in.txt"
+    src.write_text("banana\napple\napple\ncherry\nbanana\n", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    dg.dedup_sort_file(str(src), out)
+    assert out.read_text(encoding="utf-8").splitlines() == ["apple", "banana", "cherry"]
+
+
+def test_dedup_sort_python_fallback_matches_cyrillic_byte_order(tmp_path):
+    # The pure-Python fallback must produce the same order as LC_ALL=C sort on
+    # UTF-8 (byte order == codepoint order). Exercise it directly + across the
+    # chunk boundary would need huge input, so just verify correctness here.
+    src = tmp_path / "in.txt"
+    lines = ["\u044f", "admin", "\u0410", "admin", "zzz", "\u0430"]  # я A а
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    dg._dedup_sort_python(str(src), out)
+    got = out.read_text(encoding="utf-8").splitlines()
+    assert got == sorted(set(lines))          # unique + codepoint order
+    assert got == ["admin", "zzz", "\u0410", "\u0430", "\u044f"]  # ASCII before Cyrillic
+
+
+def test_dedup_sort_python_multi_chunk(tmp_path, monkeypatch):
+    # Force tiny chunks so the k-way merge path across multiple files is covered.
+    monkeypatch.setattr(dg, "_SORT_CHUNK_LINES", 3)
+    src = tmp_path / "in.txt"
+    vals = ["m", "a", "z", "a", "b", "m", "q", "c", "z"]
+    src.write_text("\n".join(vals) + "\n", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    dg._dedup_sort_python(str(src), out)
+    assert out.read_text(encoding="utf-8").splitlines() == sorted(set(vals))
+
+
+# ── End-to-end main() via --offline-file (now cross-platform) ────────────────
+
+def test_main_offline_end_to_end(tmp_path):
+    """Full pipeline through main(): reads an offline login file, writes base +
+    mutated files. Works on any OS thanks to the Python unique-sort fallback."""
+    src = tmp_path / "logins.txt"
+    src.write_text("ivanov\npetrov_ii\nadmin\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    rc = dg.main([
+        "--offline-file", str(src),
+        "-b", "2",
+        "--additional-rule", "-a 2",
+        "--add-original",
+        "-o", str(out_dir),
+    ])
+    assert rc == 0
+
+    base = (out_dir / "logins_base.txt").read_text(encoding="utf-8").splitlines()
+    mut  = (out_dir / "logins_mutated.txt").read_text(encoding="utf-8").splitlines()
+
+    # base has the raw logins (guest-filtered, lowercased), mutated is sorted+unique
+    assert "ivanov" in base and "admin" in base
+    assert mut == sorted(mut) and len(mut) == len(set(mut))
+    # all three rules present: -b 2 (ivanov->anov), original (ivanov), -a 2 (ivanov->ivan)
+    m = set(mut)
+    assert "ivanov" in m and "ivanov123" in m   # --add-original
+    assert "anov" in m                          # -b 2
+    assert "ivan" in m                          # --additional-rule "-a 2"

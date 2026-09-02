@@ -13,6 +13,7 @@ Standalone операторский скрипт. Зависимости: тол
 import argparse
 import datetime
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -38,6 +39,23 @@ def is_skip_user(name: str) -> bool:
     return (name or "").casefold() in _SKIP_USERS
 
 
+# Inclusive (lo, hi) codepoint ranges allowed in a spray value. Mirrors the
+# server-side collector.core.secret_filter policy — kept inline here because
+# dicgenerat is stdlib-only and cannot import the collector package.
+_CLEAN_RANGES = ((0x20, 0x7E), (0x0400, 0x04FF))  # printable ASCII + Cyrillic
+
+
+def is_clean_secret(s: str) -> bool:
+    """True if ``s`` is non-empty and every char is printable ASCII or Cyrillic.
+
+    Drops DPAPI binary-blob mojibake (``H\xddT\xc4\xe5[\xf4`` …) and CJK so the
+    hashcat wordlist is not bloated with junk. Also drops accented Latin.
+    """
+    if not s:
+        return False
+    return all(any(lo <= ord(ch) <= hi for lo, hi in _CLEAN_RANGES) for ch in s)
+
+
 def plaintext_of(row: dict) -> "str | None":
     """Извлечь plaintext-пароль из cred/custom-строки.
 
@@ -57,20 +75,20 @@ def build_base(creds: list, custom: list, dpapi: list) -> list:
     out: set = set()
     for row in list(creds) + list(custom):
         pw = plaintext_of(row)
-        if pw:
+        if pw and is_clean_secret(pw):
             out.add(pw)
         u = row.get("username") or ""
-        if u and not is_skip_user(u):
+        if u and not is_skip_user(u) and is_clean_secret(u):
             out.add(u)
         d = (row.get("domain") or "").lower()
-        if d:
+        if d and is_clean_secret(d):
             out.add(d)
     for row in dpapi:
         pw = row.get("password") or ""
-        if pw and pw != EMPTY_PASSWORD:
+        if pw and pw != EMPTY_PASSWORD and is_clean_secret(pw):
             out.add(pw)
         u = row.get("username") or ""
-        if u and not is_skip_user(u):
+        if u and not is_skip_user(u) and is_clean_secret(u):
             out.add(u)
     return sorted(out)
 
@@ -294,7 +312,7 @@ def collect_logins(creds: list, custom: list, dpapi: list) -> list:
     out: set = set()
     for row in list(creds) + list(custom) + list(dpapi):
         u = row.get("username") or ""
-        if u and not is_skip_user(u):
+        if u and not is_skip_user(u) and is_clean_secret(u):
             out.add(u)
     return sorted(out)
 
@@ -356,6 +374,77 @@ def _glue_additional_rule(argv: list) -> list:
     return out
 
 
+# ── On-disk unique sort (memory-bounded, cross-platform) ────────────────────
+
+_SORT_CHUNK_LINES = 1_000_000  # lines held in RAM per chunk during the fallback
+
+
+def _dedup_sort_python(src: str, out_path: Path) -> None:
+    """Pure-Python external merge sort with dedup — fallback when GNU sort is
+    unavailable (e.g. on Windows, where `sort.exe` lacks -u/-o).
+
+    Memory stays bounded to ~_SORT_CHUNK_LINES: the input is split into sorted
+    chunk files on disk, then k-way-merged with heapq while dropping duplicates.
+    Byte-for-byte order matches `LC_ALL=C sort` because UTF-8 byte order equals
+    Unicode code-point order, which is Python's default str ordering.
+    """
+    chunk_files: list = []
+    try:
+        with open(src, encoding="utf-8") as f:
+            while True:
+                buf = [ln.rstrip("\n") for ln in _read_n_lines(f, _SORT_CHUNK_LINES)]
+                if not buf:
+                    break
+                buf = sorted(set(buf))
+                cf = tempfile.NamedTemporaryFile(
+                    "w", encoding="utf-8", delete=False,
+                    dir=str(out_path.parent), suffix=".chunk")
+                cf.write("\n".join(buf))
+                cf.write("\n" if buf else "")
+                cf.close()
+                chunk_files.append(cf.name)
+
+        handles = [open(cf, encoding="utf-8") for cf in chunk_files]
+        try:
+            prev = object()  # sentinel that never equals a real line
+            with open(out_path, "w", encoding="utf-8") as out:
+                for line in heapq.merge(*(( ln.rstrip("\n") for ln in h) for h in handles)):
+                    if line != prev:
+                        out.write(line + "\n")
+                        prev = line
+        finally:
+            for h in handles:
+                h.close()
+    finally:
+        for cf in chunk_files:
+            try:
+                os.unlink(cf)
+            except OSError:
+                pass
+
+
+def _read_n_lines(f, n: int) -> list:
+    out = []
+    for _ in range(n):
+        ln = f.readline()
+        if not ln:
+            break
+        out.append(ln)
+    return out
+
+
+def dedup_sort_file(src: str, out_path: Path) -> None:
+    """Unique-sort `src` into `out_path`. Prefer GNU `sort -u` (streams on disk);
+    fall back to a pure-Python external merge sort if GNU sort isn't usable."""
+    try:
+        subprocess.run(["sort", "-u", src, "-o", str(out_path)],
+                       env={**os.environ, "LC_ALL": "C"}, check=True,
+                       stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        # Windows sort.exe (no -u/-o), or GNU sort missing → Python fallback.
+        _dedup_sort_python(src, out_path)
+
+
 def _parse_args(argv=None):
     if argv is None:
         argv = sys.argv[1:]
@@ -407,10 +496,10 @@ def main(argv=None) -> int:
     base_path = out_dir / f"{ws_name}_base.txt"
     base_path.write_text("\n".join(base) + ("\n" if base else ""), encoding="utf-8")
 
-    # File 2 — mutated (stream to temp, then external sort -u).
+    # File 2 — mutated (stream to temp, then unique-sort on disk).
     # Все правила (основное + --add-original + --additional-rule) пишутся в один
-    # temp и мержатся/дедуплицируются внешним `sort -u` на диске — память не растёт
-    # даже на больших словарях.
+    # temp и мержатся/дедуплицируются на диске (GNU `sort -u`, а если его нет —
+    # чистый Python external merge sort) — память не растёт даже на больших словарях.
     logins = collect_logins(creds, custom, dpapi)
     rules = build_rules(args)
     years = years_since(datetime.date.today().year)
@@ -423,8 +512,7 @@ def main(argv=None) -> int:
                 for cand in mutate_login(login, sb, sa, b, a, CHARSET_B, years):
                     tf.write(cand + "\n")
     try:
-        subprocess.run(["sort", "-u", tmp_name, "-o", str(mut_path)],
-                       env={**os.environ, "LC_ALL": "C"}, check=True)
+        dedup_sort_file(tmp_name, mut_path)
     finally:
         os.unlink(tmp_name)
 

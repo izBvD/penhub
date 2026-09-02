@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from collector.core.auth import verify_token
 from collector.core.constants import _GUEST_NAMES_SQL
+from collector.core.secret_filter import is_clean_secret
 from collector.core.workspace_utils import ws_safe
 from collector.db import db_cursor
 from collector.services.data_service import apply_brutforced
@@ -107,7 +108,7 @@ def toolbox_logins(workspace_id: int = Query(...)):
     logins: list = []
     for r in [*cred_rows, *dpapi_rows, *custom_rows]:
         low = (r[0] or "").casefold()
-        if low and low not in seen:
+        if low and is_clean_secret(low) and low not in seen:
             seen.add(low)
             logins.append(low)
 
@@ -146,18 +147,23 @@ def toolbox_passwords(workspace_id: int = Query(...)):
     custom_rows = apply_brutforced(custom_rows)  # cracked custom hashes become plaintext
     seen: set = set()
     passwords: list = []
+    # Keep the empty-password line ("") as a spray candidate; otherwise require a
+    # clean value (drops mojibake from binary DPAPI blobs, CJK, control bytes).
+    def _keep_pw(pw: str) -> bool:
+        return pw == "" or is_clean_secret(pw)
+
     for r in cred_rows:
         if r.get("credtype") == "plaintext":
             pw = r.get("password") or ""
             if pw == "<empty_password>":
                 pw = ""
-            if pw not in seen:
+            if _keep_pw(pw) and pw not in seen:
                 seen.add(pw)
                 passwords.append(pw)
 
     for r in dpapi_rows:
         pw = r[0] or ""
-        if pw not in seen:
+        if _keep_pw(pw) and pw not in seen:
             seen.add(pw)
             passwords.append(pw)
 
@@ -166,7 +172,7 @@ def toolbox_passwords(workspace_id: int = Query(...)):
             pw = r.get("password") or ""
             if pw == "<empty_password>":
                 pw = ""
-            if pw not in seen:
+            if _keep_pw(pw) and pw not in seen:
                 seen.add(pw)
                 passwords.append(pw)
 
@@ -295,13 +301,22 @@ def toolbox_spray_archive(workspace_id: int = Query(...)):
     seen_plain: set   = set()
     seen_hash: set    = set()
 
+    # Skip pairs whose login or plaintext is mojibake/junk (binary DPAPI blobs,
+    # CJK, control bytes). NT hashes are hex, so hash pairs only vet the login.
+    def _clean_plain(pw: str) -> bool:
+        return pw == "" or is_clean_secret(pw)
+
     for r in rows:
         uname    = r.get("username") or ""
         pw       = r.get("password") or ""
         credtype = r.get("credtype") or "plaintext"
+        if not is_clean_secret(uname):
+            continue
 
         if credtype == "plaintext":
             display_pw = "" if pw == "<empty_password>" else pw
+            if not _clean_plain(display_pw):
+                continue
             key = (uname.casefold(), display_pw)
             if key not in seen_plain:
                 seen_plain.add(key)
@@ -317,6 +332,8 @@ def toolbox_spray_archive(workspace_id: int = Query(...)):
     for r in dpapi_rows:
         uname = (r[0] or "").casefold()
         pw    = r[1] or ""
+        if not (is_clean_secret(uname) and _clean_plain(pw)):
+            continue
         key   = (uname, pw)
         if key not in seen_plain:
             seen_plain.add(key)
@@ -326,7 +343,11 @@ def toolbox_spray_archive(workspace_id: int = Query(...)):
         uname    = (r.get("username") or "").casefold()
         pw       = r.get("password") or ""
         credtype = r.get("credtype") or "plaintext"
+        if not is_clean_secret(uname):
+            continue
         if credtype == "plaintext":
+            if not _clean_plain(pw):
+                continue
             key = (uname, pw)
             if key not in seen_plain:
                 seen_plain.add(key)

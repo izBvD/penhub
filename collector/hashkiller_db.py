@@ -15,6 +15,7 @@ import contextlib
 from contextlib import contextmanager
 from pathlib import Path
 
+from collector.core.secret_filter import is_clean_secret
 from collector.nt_hash import nt_hash
 
 HK_DB_PATH      = Path("hashkiller.db")
@@ -1007,6 +1008,8 @@ def smart_enrich_workspace(workspace_id: int, workspace_name: str = "",
         """, (workspace_id, _EMPTY_PASSWORD, workspace_id, _EMPTY_PASSWORD,
               workspace_id, _EMPTY_PASSWORD)).fetchall():
             plain = r["p"]
+            if not is_clean_secret(plain):
+                continue  # drop mojibake / binary-blob junk (esp. DPAPI)
             pairs.add((nt_hash(plain), plain))
 
     added = skipped = 0
