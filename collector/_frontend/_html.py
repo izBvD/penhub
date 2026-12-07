@@ -79,7 +79,7 @@ HTML_LAYOUT = r"""<body>
 
   <!-- Row 1: protocol pills + global search + VULNS + ACRED -->
   <div class="toolbar row1" id="protoRow">
-    <button class="pill p-all active" data-proto="ALL"   onclick="setProto('ALL')">ALL</button>
+    <button class="pill active"       data-proto="ALL"   onclick="setProto('ALL')">ALL</button>
     <button class="pill p-smb"        data-proto="SMB"   onclick="setProto('SMB')">SMB</button>
     <button class="pill p-ldap"       data-proto="LDAP"  onclick="setProto('LDAP')">LDAP</button>
     <button class="pill p-mssql"      data-proto="MSSQL" onclick="setProto('MSSQL')">MSSQL</button>
@@ -126,11 +126,11 @@ HTML_LAYOUT = r"""<body>
             title="Hidden credentials + DPAPI">&#128683; HIDDEN CREDS</button>
     <button class="pill p-hidden-hosts" id="hiddenHostsBtn" onclick="setProto('HIDDEN_HOSTS')"
             title="Hidden hosts">&#128683; HIDDEN HOSTS</button>
-    <button class="pill p-clear-ghosts" id="clearGhostsBtn" onclick="clearAdmGhosts()"
+    <button class="pill p-clear-ghosts" onclick="clearAdmGhosts()"
             title="Remove unmatched domain admin entries (not yet found in any sync)">&#128123; CLEAR ADM GHOSTS</button>
-    <button class="pill p-del-custom" id="delAllCustomBtn" onclick="deleteAllCustom()"
+    <button class="pill p-del-custom" onclick="deleteAllCustom()"
             title="Delete all custom credential rows (Toolbox import) in this workspace">&#128465; DELETE ALL CUSTOM</button>
-    <button class="pill p-clear-vuln-overrides" id="clearVulnOverridesBtn" onclick="clearVulnOverrides()"
+    <button class="pill p-clear-vuln-overrides" onclick="clearVulnOverrides()"
             title="Reset all manual VULNS overrides — restores sync values">&#8635; CLEAR OVERRIDES VULNS</button>
   </div>
 
@@ -170,5 +170,4 @@ HTML_LAYOUT = r"""<body>
 </div><!-- /appView -->
 
 <div id="copyToast">COPIED</div>
-<div id="tbErrToast">ERROR</div>
 """

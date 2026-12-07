@@ -7,7 +7,7 @@ to avoid shadowing more specific paths.
 from fastapi import APIRouter
 
 from collector.api import (
-    auth, data, dal, data_hosts, data_manage,
+    all_view, auth, data, dal, data_hosts, data_manage,
     export, hashkiller, notifications, pages, reports_local_admin, reports_reused,
     sync, timeline, toolbox, toolbox_exports, workspaces,
 )
@@ -18,6 +18,7 @@ api_router.include_router(auth.router)
 api_router.include_router(workspaces.router)
 api_router.include_router(sync.router)
 api_router.include_router(data.router)
+api_router.include_router(all_view.router)
 api_router.include_router(data_hosts.router)
 api_router.include_router(data_manage.router)
 api_router.include_router(dal.router)

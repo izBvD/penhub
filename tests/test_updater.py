@@ -111,6 +111,21 @@ def test_vuln_slug_normalization():
     assert mod._vuln_slug("Some New Vuln (CVE-9999)") == "some_new_vuln"
 
 
+def test_enum_cve_slug_mapping():
+    """collector_enum_cve writes vuln_name = CVE/KB id → stable slug."""
+    mod = _load_updater()
+    assert mod._vuln_slug("CVE-2025-33073") == "cve_2025_33073"
+    assert mod._vuln_slug("CVE-2025-58726") == "cve_2025_58726"
+    assert mod._vuln_slug("CVE-2025-54918") == "cve_2025_54918"
+    assert mod._vuln_slug("CVE-2025-53779") == "cve_2025_53779"
+    assert mod._vuln_slug("CVE-2024-49019") == "cve_2024_49019"
+    assert mod._vuln_slug("CVE-2026-54121") == "cve_2026_54121"
+    assert mod._vuln_slug("CVE-2026-27912") == "cve_2026_27912"
+    assert mod._vuln_slug("CVE-2026-102217") == "cve_2026_102217"
+    assert mod._vuln_slug("CVE-2026-118737") == "cve_2026_118737"
+    assert mod._vuln_slug("KB5126646") == "kb5126646"
+
+
 def test_read_collector_vulns_missing_db(tmp_path):
     mod = _load_updater()
     assert mod._read_collector_vulns(tmp_path) == {}
@@ -160,7 +175,7 @@ class TestPullFullRefresh:
         mod = _load_updater()
         mod.NXC_WS_DIR = tmp_path
         local_db = _seed_local_hosts(mod, "ws", tmp_path, ["10.0.0.1"])
-        mod._api_fetch_pages = lambda *a, **k: []  # server has no visible rows
+        mod._api_iter_pages = lambda *a, **k: iter(())  # server has no visible rows
 
         mod.pull(_CFG, ws_id=1)
 
@@ -174,15 +189,232 @@ class TestPullFullRefresh:
         mod.NXC_WS_DIR = tmp_path
         local_db = _seed_local_hosts(mod, "ws", tmp_path, ["10.0.0.1", "10.0.0.2"])
 
-        def fake_fetch(base_url, token, params, page_size=2000):
+        def fake_iter(base_url, token, params, page_size=2000, keyset=False):
             if base_url.endswith("/api/hosts"):
-                return [_host_row("10.0.0.2")]  # 10.0.0.1 now hidden on server
-            return []
+                yield [_host_row("10.0.0.2")]  # 10.0.0.1 now hidden on server
 
-        mod._api_fetch_pages = fake_fetch
+        mod._api_iter_pages = fake_iter
         mod.pull(_CFG, ws_id=1)
 
         assert _local_host_ips(local_db) == {"10.0.0.2"}
+
+
+def test_api_iter_pages_streams_multiple_pages_and_stops(monkeypatch):
+    """_api_iter_pages yields pages one at a time and stops at the reported total."""
+    import io
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    mod = _load_updater()
+    sizes = {1: 2000, 2: 2000, 3: 500}  # 4500 rows across 3 pages
+
+    def fake_urlopen(request, timeout):
+        page = int(parse_qs(urlsplit(request.full_url).query)["page"][0])
+        rows = [{"ip": f"10.0.0.{i}"} for i in range(sizes.get(page, 0))]
+        return io.BytesIO(json.dumps({"rows": rows, "total": sum(sizes.values())}).encode())
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+
+    got = []
+    for rows in mod._api_iter_pages("http://x/api/hosts", "tok", {}):
+        got.extend(rows)
+
+    assert len(got) == 4500
+    assert got[0]["ip"] == "10.0.0.0"
+    assert got[-1]["ip"] == "10.0.0.499"
+
+
+def test_api_iter_pages_keyset_sends_after_id_and_stops_on_short_page(monkeypatch):
+    import io
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    mod = _load_updater()
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        q = parse_qs(urlsplit(request.full_url).query)
+        requests.append(q)
+        after = q.get("after_id")
+        start = int(after[0]) + 1 if after else 0
+        n = 5 if len(requests) <= 3 else 2  # 3 full pages + 1 short page of 2
+        rows = [{"id": i} for i in range(start, start + n)]
+        return io.BytesIO(json.dumps({"rows": rows, "total": 17}).encode())
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+
+    got = []
+    for rows in mod._api_iter_pages(
+        "http://x/api/results", "tok", {}, page_size=5, keyset=True
+    ):
+        got.extend(rows)
+
+    assert len(got) == 17
+    assert "after_id" not in requests[0]
+    assert all("after_id" in r for r in requests[1:])
+    assert requests[1]["after_id"] == ["4"]
+    assert requests[2]["after_id"] == ["9"]
+    assert requests[3]["after_id"] == ["14"]
+
+
+def test_pull_inserts_streamed_pages(tmp_path):
+    """pull() must insert every row from every streamed page (multi-page, not accumulated)."""
+    mod = _load_updater()
+    mod.NXC_WS_DIR = tmp_path
+    local_db = _seed_local_hosts(mod, "ws", tmp_path, [])
+
+    def fake_iter(base_url, token, params, page_size=2000, keyset=False):
+        if base_url.endswith("/api/hosts"):
+            yield [_host_row("10.0.0.1"), _host_row("10.0.0.2")]
+            yield [_host_row("10.0.0.3")]
+
+    mod._api_iter_pages = fake_iter
+    mod.pull(_CFG, ws_id=1)
+
+    assert _local_host_ips(local_db) == {"10.0.0.1", "10.0.0.2", "10.0.0.3"}
+
+
+def _meta_value(local_db, key):
+    import sqlite3
+    conn = sqlite3.connect(str(local_db))
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
+def test_pull_failure_records_last_pull_error(tmp_path):
+    mod = _load_updater()
+    mod.NXC_WS_DIR = tmp_path
+    local_db = _seed_local_hosts(mod, "ws", tmp_path, ["10.0.0.1"])
+
+    def boom(base_url, token, params, page_size=2000, keyset=False):
+        raise RuntimeError("server down")
+
+    mod._api_iter_pages = boom
+    with pytest.raises(RuntimeError):
+        mod.pull(_CFG, ws_id=1)
+
+    assert "RuntimeError: server down" in (_meta_value(local_db, "last_pull_error") or "")
+    assert _local_host_ips(local_db) == {"10.0.0.1"}, "rollback must keep the old copy"
+
+
+def test_pull_success_clears_last_pull_error(tmp_path):
+    import sqlite3
+    mod = _load_updater()
+    mod.NXC_WS_DIR = tmp_path
+    local_db = _seed_local_hosts(mod, "ws", tmp_path, ["10.0.0.1"])
+
+    conn = sqlite3.connect(str(local_db))
+    conn.execute("INSERT OR REPLACE INTO meta VALUES ('last_pull_error', 'old')")
+    conn.commit()
+    conn.close()
+
+    mod._api_iter_pages = lambda *a, **k: iter(())
+    mod.pull(_CFG, ws_id=1)
+
+    assert _meta_value(local_db, "last_pull_error") is None
+
+
+class TestPushChunked:
+    """push_chunked splits the large auth_relations list into chunks."""
+
+    def _payload(self, n_rel):
+        return {
+            "workspace": "ws", "operator": "op",
+            "data": {
+                "hosts": [{"ip": "10.0.0.1"}],
+                "credentials": [{"proto": "SMB", "domain": "", "username": "u",
+                                 "password": "p", "credtype": "plaintext"}],
+                "auth_relations": [{"host_ip": "10.0.0.1"} for _ in range(n_rel)],
+                "dpapi_secrets": [], "shares": [], "ssh_keys": [],
+                "conf_checks_results": [], "directory_listings": [], "vuln_findings": [],
+            },
+        }
+
+    def test_single_push_when_small(self, monkeypatch):
+        mod = _load_updater()
+        sent = []
+        monkeypatch.setattr(mod, "push", lambda p, c: sent.append(p))
+        payload = self._payload(3)
+        n = mod.push_chunked(payload, _CFG, chunk_size=10)
+        assert n == 1
+        assert len(sent) == 1
+        assert sent[0] is payload, "small payload must be pushed unchanged"
+
+    def test_splits_relations_into_chunks(self, monkeypatch):
+        mod = _load_updater()
+        sent = []
+        monkeypatch.setattr(mod, "push", lambda p, c: sent.append(p))
+        payload = self._payload(5)
+        n = mod.push_chunked(payload, _CFG, chunk_size=2)
+        assert n == 3
+        assert len(sent) == 3
+        # chunk 1: full hosts/creds + first 2 relations
+        assert sent[0]["data"]["hosts"] == [{"ip": "10.0.0.1"}]
+        assert len(sent[0]["data"]["credentials"]) == 1
+        assert len(sent[0]["data"]["auth_relations"]) == 2
+        # chunks 2..3: relations only
+        assert list(sent[1]["data"].keys()) == ["auth_relations"]
+        assert len(sent[1]["data"]["auth_relations"]) == 2
+        assert len(sent[2]["data"]["auth_relations"]) == 1
+        # total relations across chunks == original
+        total = sum(len(c["data"].get("auth_relations", [])) for c in sent)
+        assert total == 5
+
+
+def test_pull_timeout_reports_route_and_page_and_keeps_local_copy(tmp_path, monkeypatch, capsys):
+    import io
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    mod = _load_updater()
+    mod.NXC_WS_DIR = tmp_path
+    local_db = _seed_local_hosts(mod, "ws", tmp_path, ["192.0.2.1"])
+    monkeypatch.setattr(mod, "load_config", lambda: _CFG)
+    monkeypatch.setattr(
+        mod, "build_payload",
+        lambda config: {"data": {"hosts": [], "credentials": [], "auth_relations": []}},
+    )
+    monkeypatch.setattr(mod, "push", lambda payload, config: None)
+
+    def fake_urlopen(request, timeout):
+        url = urlsplit(request.full_url)
+        q = parse_qs(url.query)
+        if url.path == "/api/workspaces":
+            data = [{"name": "ws", "id": 1}]
+        elif url.path == "/api/hosts":
+            data = {"rows": [_host_row("192.0.2.2")], "total": 1}
+        elif url.path == "/api/credentials":
+            data = {"rows": [], "total": 0}
+        elif url.path == "/api/results":
+            # keyset mode: first request (no after_id) returns a full page so the
+            # client requests the next one; the second (after_id) times out.
+            if "after_id" not in q:
+                rel = {
+                    "id": 1, "proto": "SMB", "ip": "192.0.2.2", "hostname": None,
+                    "host_domain": None, "cred_domain": "", "username": "u",
+                    "password": "p", "credtype": "plaintext",
+                    "relation_type": "admin", "operator": "op",
+                }
+                data = {"rows": [dict(rel, id=i) for i in range(2000)], "total": 2001}
+            else:
+                raise TimeoutError("timed out")
+        else:
+            data = {"rows": [], "total": 0}
+        return io.BytesIO(json.dumps(data).encode())
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+
+    assert mod.main() is None
+
+    output = capsys.readouterr()
+    assert "Push completed" in output.out
+    assert "Pull failed (local DB not updated)" in output.err
+    assert "/api/results" in output.err and "page 2" in output.err
+    assert "timed out" in output.err
+    assert _local_host_ips(local_db) == {"192.0.2.1"}
 
 
 class TestLoadConfigUrlNormalization:

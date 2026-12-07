@@ -4,7 +4,7 @@ _HK_FRAGMENT = r"""
 <div style="display:flex;flex-direction:column;width:100%;height:100%;overflow:hidden">
 
   <!-- Header: title + stats -->
-  <div class="toolbar row0" style="flex-shrink:0;gap:10px;flex-wrap:wrap">
+  <div class="toolbar" style="flex-shrink:0;gap:10px;flex-wrap:wrap">
     <span style="color:var(--a1);font-weight:700;font-size:13px;letter-spacing:2px">&#9760; HASHKILLER</span>
     <div class="stat-chips">
       <span class="stat-chip s-total">pairs: <b id="statTotal">&#8212;</b></span>
@@ -35,10 +35,10 @@ Unknown hash types are skipped. Multiple lines accepted. Paste .potfile contents
         <span id="fileName" class="file-name"></span>
         <button class="btn action-btn" id="importBtn" onclick="HKModule.doImport()">&#9654; IMPORT</button>
         <div class="spacer"></div>
-        <button class="btn action-btn" id="importServerBtn" onclick="HKModule.importServerFile()"
+        <button class="btn action-btn" onclick="HKModule.importServerFile()"
                 title="Import a large .potfile placed on the server at hk_inbox/large.potfile">
           &#128193; SERVER FILE</button>
-        <button class="btn action-btn" id="importRamBtn" onclick="HKModule.importServerFile(true)"
+        <button class="btn action-btn" onclick="HKModule.importServerFile(true)"
                 title="Same as SERVER FILE but uses most of the free RAM for max speed (safe — leaves headroom)">
           &#128165; RAM-KILLER</button>
       </div>
@@ -149,7 +149,7 @@ Blank lines and # comments are skipped."></textarea>
           <span id="deleteFileName" class="file-name"></span>
           <label class="file-label" title="Bulk delete: upload a txt of hash:plain or hash lines (e.g. the EXPORT WARNING file) — deletes all matches, no per-pair confirm">
             &#128196; DELETE FROM FILE
-            <input type="file" id="deleteFile" accept=".txt,.potfile,.pot,text/*" hidden
+            <input type="file" accept=".txt,.potfile,.pot,text/*" hidden
                    onchange="HKModule.onFileSelected(this,'deleteFileName');HKModule.deleteFromFile(this)">
           </label>
         </div>
@@ -159,8 +159,8 @@ Blank lines and # comments are skipped."></textarea>
       <div id="deleteConfirm" class="delete-confirm" hidden>
         <div class="delete-confirm-list" id="deleteConfirmList"></div>
         <div class="delete-confirm-btns">
-          <button class="btn delete-btn" id="deleteConfirmOk"   onclick="HKModule.confirmDelete()">&#10005; Confirm Delete</button>
-          <button class="btn"            id="deleteConfirmCancel" onclick="HKModule.cancelDelete()">Cancel</button>
+          <button class="btn delete-btn"   onclick="HKModule.confirmDelete()">&#10005; Confirm Delete</button>
+          <button class="btn"            onclick="HKModule.cancelDelete()">Cancel</button>
         </div>
       </div>
     </div>

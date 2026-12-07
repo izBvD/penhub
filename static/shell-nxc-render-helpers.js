@@ -34,11 +34,6 @@ function typeBadge(t) {
     ? '<span class="badge hash">HASH</span>'
     : '<span class="badge plain">plain</span>';
 }
-function vflag(v, dangerOnZero) {
-  if (v === null || v === undefined) return '<span class="badge na">—</span>';
-  const bad = dangerOnZero ? v === 0 : v === 1;
-  return bad ? '<span class="badge vuln">YES</span>' : '<span class="badge safe">no</span>';
-}
 // Tri-state vuln cell: 1=vulnerable, 0=checked-clean, null/undefined=could-not-check / no data.
 // GUARD: null is NOT "safe" — render it as — (na), never as "no".
 function vtri(v) {

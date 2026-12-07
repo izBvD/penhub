@@ -1,9 +1,9 @@
 // ── Data loading ───────────────────────────────────────────────────────────
 
-// Fetch-all limit: server-paginated loaders request the WHOLE result set so the client
-// can sort across all rows, then paginate locally. Per-workspace data is bounded (unlike
-// the global HashKiller DB), so this is cheap — mirrors what loadAll has always done.
+// Protocol-specific views still sort locally. The combined ALL table is server-paginated.
 const _ALL_LIMIT = 999999;
+let viewRequest = 0;
+let pendingTableLoads = 0;
 
 // Sort the full result set, then return the current page slice. Sets the global `total`
 // to the full count so the pager is correct. GUARD: every server-fetched loader must route
@@ -22,6 +22,16 @@ function _paginate(rows) {
 }
 
 async function loadData() {
+  viewRequest++;
+  pendingTableLoads++;
+  try {
+    return await loadCurrentView();
+  } finally {
+    pendingTableLoads--;
+  }
+}
+
+function loadCurrentView() {
   if (!ws) return;
   if (globalSearchMode) return loadGlobalSearch();
   if (proto === 'HIDDEN')       return loadHidden();
@@ -42,85 +52,19 @@ async function loadData() {
 }
 
 async function loadAll() {
-  // Merge auth_relations (all) + DPAPI + SAM/LSA + custom_credentials into one sortable, paginated view.
-  const pr = new URLSearchParams({workspace_id:ws.id, hide_guest:hideGuest, page:1, limit:999999});
-  if (srch) pr.set('search', srch);
-  const pd = new URLSearchParams({workspace_id:ws.id, page:1, limit:999999});
-  if (srch) pd.set('search', srch);
-  const ps = new URLSearchParams({workspace_id:ws.id, hide_guest:hideGuest, page:1, limit:999999, samlsa:'true', proto:'SMB'});
-  if (srch) ps.set('search', srch);
-  const pcc = new URLSearchParams({workspace_id:ws.id, page:1, limit:999999});
-  if (srch) pcc.set('search', srch);
-
-  const [rr, rd, rs, rcc] = await Promise.all([
-    apiFetch('/api/results?'      + pr).then(r => r.ok ? r.json() : {rows:[],total:0}),
-    apiFetch('/api/dpapi?'        + pd).then(r => r.ok ? r.json() : {rows:[],total:0}),
-    apiFetch('/api/credentials?'  + ps).then(r => r.ok ? r.json() : {rows:[],total:0}),
-    apiFetch('/api/custom_creds?' + pcc).then(r => r.ok ? r.json() : {rows:[],total:0}),
-  ]);
-
-  // Normalise DPAPI rows to match the shared _sortVal keys
-  const dpapiNorm = rd.rows.map(d => ({
-    _src: 'dpapi',
-    proto: d.dpapi_type || '',
-    ip: d.host_ip || '',
-    hostname: '',
-    domain: '',
-    os: '',
-    username: d.username || '',
-    password: d.password || '',
-    credtype: 'plaintext',
-    brutforced: null,
-    relation_type: null,
-    url: d.url || '',
-    operator: d.operator || '',
-    // keep originals for display
-    host_ip: d.host_ip, dpapi_type: d.dpapi_type, windows_user: d.windows_user,
-  }));
-
-  // Normalise SAM/LSA rows — credentials with no auth_relation or with pillaged_from_ip
-  const samLsaNorm = rs.rows.map(c => ({
-    _src: 'samlsa',
-    proto: c.proto || '',
-    ip: c.pillaged_from_ip || '',
-    hostname: c.pillaged_from_hostname || '',
-    domain: c.domain || '',
-    os: '',
-    username: c.username || '',
-    password: c.password || '',
-    credtype: c.credtype || '',
-    brutforced: c.brutforced || null,
-    admin_cred: c.admin_cred,
-    relation_type: null,
-    url: '',
-    operator: c.operator || '',
-  }));
-
-  // Normalise custom_credentials rows
-  const customNorm = rcc.rows.map(c => ({
-    _src: 'custom',
-    id: c.id,
-    proto: c.proto || '',
-    ip: c.ip || '',
-    hostname: '',
-    domain: c.domain || '',
-    os: '',
-    username: c.username || '',  // login aliased as username by /api/custom_creds
-    password: c.password || '',
-    credtype: c.credtype || 'plaintext',
-    brutforced: c.brutforced || null,
-    relation_type: null,
-    admin_cred: null,
-    url: c.url || '',
-  }));
-
-  const raw = [
-    ...rr.rows.map(r => Object.assign({}, r, {_src:'result', url: r.url || ''})),
-    ...dpapiNorm,
-    ...samLsaNorm,
-    ...customNorm,
-  ];
-  renderAll(_sortPaginate(uniqMode ? deduplicateRows(raw) : raw));
+  const request = viewRequest;
+  const workspaceId = ws.id;
+  const params = new URLSearchParams({
+    workspace_id: workspaceId, page, limit: pageSize, hide_guest: hideGuest,
+    uniq: uniqMode, sort: sortBy || '', direction: sortDir, show_brutforced: hkBrutedMode,
+  });
+  if (srch) params.set('search', srch);
+  const response = await apiFetch('/api/all-view?' + params);
+  if (!response.ok) return;
+  const data = await response.json();
+  if (request !== viewRequest || ws?.id !== workspaceId) return;
+  total = data.total;
+  renderAll(data.rows);
   renderPager();
 }
 

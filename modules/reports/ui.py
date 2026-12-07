@@ -4,7 +4,7 @@ _RP_FRAGMENT = r"""
 <div style="display:flex;flex-direction:column;width:100%;height:100%;overflow:hidden">
 
   <!-- Header -->
-  <div class="toolbar row0" style="flex-shrink:0;gap:10px;flex-wrap:wrap">
+  <div class="toolbar" style="flex-shrink:0;gap:10px;flex-wrap:wrap">
     <span style="color:var(--a1);font-weight:700;font-size:13px;letter-spacing:2px">&#128196; REPORTS</span>
   </div>
 
@@ -94,7 +94,7 @@ _RP_FRAGMENT = r"""
     <div class="rp-modal-box">
       <div class="rp-modal-title" id="rpModalTitle">Node</div>
 
-      <label class="rp-modal-lbl" id="rpModalLabelRow">Label</label>
+      <label class="rp-modal-lbl">Label</label>
       <input type="text" id="rpModalLabel" class="rp-modal-input" autocomplete="off" spellcheck="false">
 
       <label class="rp-modal-lbl">Time (UTC)</label>

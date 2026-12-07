@@ -4,7 +4,7 @@ _TB_FRAGMENT = r"""
 <div style="display:flex;flex-direction:column;width:100%;height:100%;overflow:hidden">
 
   <!-- Header -->
-  <div class="toolbar row0" style="flex-shrink:0;gap:10px;flex-wrap:wrap">
+  <div class="toolbar" style="flex-shrink:0;gap:10px;flex-wrap:wrap">
     <span style="color:var(--a1);font-weight:700;font-size:13px;letter-spacing:2px">&#9881; TOOLBOX</span>
   </div>
 

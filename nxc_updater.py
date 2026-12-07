@@ -644,6 +644,17 @@ _VULN_SLUG = {
     "NTLMv1":                           "ntlmv1",
     "RunAsPPL":                         "runasppl",
     "UAC":                              "uac",
+    # collector_enum_cve (OS build/UBR registry checks)
+    "CVE-2025-33073":                   "cve_2025_33073",
+    "CVE-2025-58726":                   "cve_2025_58726",
+    "CVE-2025-54918":                   "cve_2025_54918",
+    "CVE-2025-53779":                   "cve_2025_53779",
+    "CVE-2024-49019":                   "cve_2024_49019",
+    "CVE-2026-54121":                   "cve_2026_54121",
+    "CVE-2026-27912":                   "cve_2026_27912",
+    "CVE-2026-102217":                  "cve_2026_102217",
+    "CVE-2026-118737":                  "cve_2026_118737",
+    "KB5126646":                        "kb5126646",
 }
 
 
@@ -855,24 +866,68 @@ def _init_local_db(conn: sqlite3.Connection):
     conn.commit()
 
 
-def _api_fetch_pages(base_url: str, token: str, params: dict,
-                     page_size: int = 2000) -> list:
-    """Fetch all pages from a paginated API endpoint."""
-    all_rows: list = []
+def _api_iter_pages(base_url: str, token: str, params: dict,
+                    page_size: int = 2000, keyset: bool = False):
+    """Yield each page's rows from a paginated API endpoint (streaming).
+
+    keyset=True uses id-based cursor pagination (`after_id`) and stops on a short
+    page — avoids the growing OFFSET cost on large result sets; the rows must carry
+    an `id`. keyset=False uses page/OFFSET and stops on the server total. Peak memory
+    stays bounded by a single page (page_size) in both modes.
+    """
     page = 1
+    after_id = None
+    seen = 0
     while True:
-        p = {**params, "page": page, "limit": page_size}
+        p = {**params, "limit": page_size}
+        if keyset:
+            if after_id is not None:
+                p["after_id"] = after_id
+        else:
+            p["page"] = page
         url = f"{base_url}?{urllib.parse.urlencode(p)}"
         req = urllib.request.Request(url, headers={"X-Auth-Token": token})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read())
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read())
+        except Exception as exc:
+            route = urllib.parse.urlsplit(base_url).path
+            _warn(f"Pull page failed: {route}, page {page} ({type(exc).__name__})")
+            raise
         rows = data.get("rows", [])
-        all_rows.extend(rows)
-        total = data.get("total", len(all_rows))
-        if len(all_rows) >= total or not rows:
-            break
+        if not rows:
+            return
+        yield rows
+        if keyset:
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1].get("id")
+            if after_id is None:
+                return  # safety: missing id → cannot continue keyset
+        else:
+            total = data.get("total", seen + len(rows))
+            seen += len(rows)
+            if seen >= total:
+                return
         page += 1
-    return all_rows
+
+
+def _stream_replace(conn, base_url: str, token: str, params: dict,
+                    delete_sql: str, insert_sql: str, keyset: bool = False) -> int:
+    """Full-refresh a local table from a paginated endpoint, streaming page-by-page.
+
+    DELETE is issued once; rows are inserted as each page arrives. The caller keeps
+    the whole pull in one transaction and rolls back on any exception, so an aborted
+    pull never leaves a partially-replaced local copy. Returns the inserted row count.
+    """
+    conn.execute(delete_sql)
+    count = 0
+    for rows in _api_iter_pages(base_url, token, params, keyset=keyset):
+        # executemany batches a whole page (2000 rows) into one statement prepare,
+        # instead of one execute() per row — memory stays bounded by the page.
+        conn.executemany(insert_sql, rows)
+        count += len(rows)
+    return count
 
 
 def pull(config: dict, ws_id: int) -> None:
@@ -887,6 +942,13 @@ def pull(config: dict, ws_id: int) -> None:
     local_db = _local_db_path(ws_name)
     local_db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(local_db))
+    # Fast local writes: the pull full-refreshes via DELETE + many INSERTs. WAL keeps
+    # concurrent nxce reads unblocked during the write; NORMAL sync skips per-commit
+    # fsync; a larger page cache avoids re-reading b-trees. Mirrors collector.db.
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA cache_size=-32768")
+    conn.execute("PRAGMA temp_store=MEMORY")
     _init_local_db(conn)
     _check_ws_identity(conn, ws_id)
 
@@ -895,12 +957,12 @@ def pull(config: dict, ws_id: int) -> None:
 
         # Hosts — full refresh: hidden rows are removed from local DB.
         # DELETE is unconditional: a legitimately-empty server result must clear stale
-        # local rows. An API/network error raises in _api_fetch_pages → the outer
+        # local rows. An API/network error raises in _api_iter_pages → the outer
         # try/except rolls the whole pull back, so an error never wipes the local DB.
-        hosts = _api_fetch_pages(f"{server}/api/hosts", token, base)
-        conn.execute("DELETE FROM hosts")
-        for h in hosts:
-            conn.execute("""
+        n_hosts = _stream_replace(
+            conn, f"{server}/api/hosts", token, base,
+            "DELETE FROM hosts",
+            """
                 INSERT OR REPLACE INTO hosts(
                     ip, hostname, domain, os, dc, smbv1, signing,
                     spooler, zerologon, petitpotam, nla,
@@ -912,15 +974,14 @@ def pull(config: dict, ws_id: int) -> None:
                     :signing_required, :channel_binding, :port, :banner,
                     :operator, :updated_at
                 )
-            """, h)
+            """,
+        )
 
         # Credentials — full refresh: hidden rows are removed from local DB
-        creds = _api_fetch_pages(
-            f"{server}/api/credentials", token, {**base, "hide_guest": "false"}
-        )
-        conn.execute("DELETE FROM credentials")
-        for c in creds:
-            conn.execute("""
+        n_creds = _stream_replace(
+            conn, f"{server}/api/credentials", token, {**base, "hide_guest": "false"},
+            "DELETE FROM credentials",
+            """
                 INSERT OR REPLACE INTO credentials(
                     proto, domain, username, password, credtype,
                     pillaged_from_ip, operator
@@ -928,18 +989,18 @@ def pull(config: dict, ws_id: int) -> None:
                     :proto, :domain, :username, :password, :credtype,
                     :pillaged_from_ip, :operator
                 )
-            """, c)
+            """,
+            keyset=True,
+        )
 
         # Auth relations — full refresh: hidden rows are removed from local DB
         # /api/results returns: proto, relation_type, ip, hostname, host_domain,
         #   os, smbv1, signing, spooler, zerologon, petitpotam,
         #   cred_domain, username, password, credtype, operator
-        rels = _api_fetch_pages(
-            f"{server}/api/results", token, {**base, "hide_guest": "false"}
-        )
-        conn.execute("DELETE FROM auth_relations")
-        for r in rels:
-            conn.execute("""
+        n_rels = _stream_replace(
+            conn, f"{server}/api/results", token, {**base, "hide_guest": "false"},
+            "DELETE FROM auth_relations",
+            """
                 INSERT OR REPLACE INTO auth_relations(
                     proto, host_ip, hostname, host_domain,
                     cred_domain, username, password, credtype,
@@ -949,13 +1010,15 @@ def pull(config: dict, ws_id: int) -> None:
                     :cred_domain, :username, :password, :credtype,
                     :relation_type, :operator
                 )
-            """, r)
+            """,
+            keyset=True,
+        )
 
         # DPAPI secrets
-        dpapi = _api_fetch_pages(f"{server}/api/dpapi", token, base)
-        conn.execute("DELETE FROM dpapi_secrets")
-        for d in dpapi:
-            conn.execute("""
+        n_dpapi = _stream_replace(
+            conn, f"{server}/api/dpapi", token, base,
+            "DELETE FROM dpapi_secrets",
+            """
                 INSERT OR IGNORE INTO dpapi_secrets(
                     host_ip, dpapi_type, windows_user,
                     username, password, url, operator
@@ -963,19 +1026,22 @@ def pull(config: dict, ws_id: int) -> None:
                     :host_ip, :dpapi_type, :windows_user,
                     :username, :password, :url, :operator
                 )
-            """, d)
+            """,
+            keyset=True,
+        )
 
         # Custom credentials (Toolbox import — login aliased as username by API)
-        custom = _api_fetch_pages(f"{server}/api/custom_creds", token, base)
-        conn.execute("DELETE FROM custom_credentials")
-        for c in custom:
-            conn.execute("""
+        n_custom = _stream_replace(
+            conn, f"{server}/api/custom_creds", token, base,
+            "DELETE FROM custom_credentials",
+            """
                 INSERT OR IGNORE INTO custom_credentials(
                     proto, domain, username, password, credtype, url, source
                 ) VALUES (
                     :proto, :domain, :username, :password, :credtype, :url, :source
                 )
-            """, c)
+            """,
+        )
 
         conn.execute(
             "INSERT OR REPLACE INTO meta VALUES ('workspace', ?)", (ws_name,)
@@ -984,15 +1050,27 @@ def pull(config: dict, ws_id: int) -> None:
             "INSERT OR REPLACE INTO meta VALUES ('last_pull', ?)",
             (str(int(time.time())),)
         )
+        conn.execute("DELETE FROM meta WHERE key='last_pull_error'")
         conn.commit()
 
         print(
-            f"[+] Local DB: {len(hosts)} hosts, {len(creds)} creds, "
-            f"{len(rels)} relations, {len(dpapi)} dpapi, {len(custom)} custom → {local_db}"
+            f"[+] Local DB: {n_hosts} hosts, {n_creds} creds, "
+            f"{n_rels} relations, {n_dpapi} dpapi, {n_custom} custom → {local_db}"
         )
 
-    except Exception:
+    except Exception as e:
         conn.rollback()
+        # Record the failure in a fresh transaction (the pull transaction was rolled
+        # back). Monitoring/nxce can read meta.last_pull_error; the exit code is left
+        # unchanged so existing cron scripts keep their semantics.
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('last_pull_error', ?)",
+                (f"{type(e).__name__}: {e}",),
+            )
+            conn.commit()
+        except Exception:
+            pass
         raise
     finally:
         conn.close()
@@ -1014,13 +1092,54 @@ def push(payload: dict, config: dict) -> None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        # Generous timeout: a large first sync performs many SQL ops on the server
+        # before responding; 60 s avoids spurious client timeouts on slow VPS.
+        with urllib.request.urlopen(req, timeout=60) as resp:
             result = json.loads(resp.read())
             if not result.get("ok"):
                 raise RuntimeError(f"Server returned: {result}")
     except urllib.error.HTTPError as e:
         body_text = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {e.code}: {body_text}")
+
+
+# Relations per push chunk — keeps each /api/sync request within the timeout and
+# bounds the server's write-lock + JSON parse. The merge is idempotent, so a failed
+# chunk is retried on the next cron run (partial push is self-healing).
+PUSH_CHUNK_RELATIONS = 200_000
+
+
+def push_chunked(payload: dict, config: dict, chunk_size: int = PUSH_CHUNK_RELATIONS) -> int:
+    """Push the payload, splitting the (large) auth_relations list into chunks.
+
+    Chunk 1 carries the full payload (hosts, credentials, the small lists) plus the
+    first batch of relations; later chunks carry only relations — the server resolves
+    them against the hosts/creds already synced in chunk 1. Returns the chunk count.
+
+    GUARD: the honeypot auto-hide runs per chunk, so a credential that is NEW and
+    honeypot-only whose relation lands in a later chunk is not auto-hidden (it stays
+    visible until manually hidden). Narrow edge case: requires struck hosts + a sync
+    large enough to chunk + that specific relation position.
+    """
+    data = payload["data"]
+    relations = data.get("auth_relations", [])
+    if len(relations) <= chunk_size:
+        push(payload, config)
+        return 1
+
+    base = {"workspace": payload["workspace"], "operator": payload["operator"]}
+
+    # Chunk 1: full data + the first batch of relations.
+    first = dict(data)
+    first["auth_relations"] = relations[:chunk_size]
+    push({**base, "data": first}, config)
+
+    # Chunks 2..N: relations only.
+    n = 1
+    for i in range(chunk_size, len(relations), chunk_size):
+        push({**base, "data": {"auth_relations": relations[i:i + chunk_size]}}, config)
+        n += 1
+    return n
 
 
 # ---------------------------------------------------------------------------
@@ -1074,8 +1193,8 @@ def main():
         total_rel   = len(payload["data"]["auth_relations"])
         print(f"[*] Collected: {total_hosts} hosts, {total_creds} creds, {total_rel} relations")
 
-        push(payload, config)
-        print(f"[+] Push completed → {config['server']}")
+        chunks = push_chunked(payload, config)
+        print(f"[+] Push completed ({chunks} chunk(s)) → {config['server']}")
 
     except Exception as e:
         _warn(f"Sync failed: {e}")

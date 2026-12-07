@@ -235,6 +235,29 @@ def test_stats_shape(auth_client, workspace_id):
     assert all(k in r.json() for k in ("hosts", "creds", "admin", "dpapi"))
 
 
+def test_auth_cred_redundant_index_dropped():
+    """idx_auth_cred (credential_id) is redundant with idx_auth_cred_ws and must be
+    dropped by the migration — fewer b-tree writes per relation insert."""
+    from collector.db import db_cursor
+    with db_cursor() as cur:
+        cred = cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_auth_cred'"
+        ).fetchone()
+        cred_ws = cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_auth_cred_ws'"
+        ).fetchone()
+    assert cred is None, "redundant idx_auth_cred must be dropped"
+    assert cred_ws is not None, "covering idx_auth_cred_ws must remain"
+
+
+def test_mmap_size_enabled():
+    """get_db() must enable memory-mapped I/O (mmap_size) — avoids a read() syscall
+    and buffer copy per page on large reads (COUNT over millions of relations)."""
+    from collector import db
+    r = db.get_db().execute("PRAGMA mmap_size").fetchone()[0]
+    assert r == 268435456, f"mmap_size must be 256 MiB, got {r}"
+
+
 def test_hosts_list_shape(auth_client, workspace_id):
     r = auth_client.get(f"/api/hosts?workspace_id={workspace_id}")
     assert r.status_code == 200

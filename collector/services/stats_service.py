@@ -3,10 +3,18 @@ Workspace credential counter shared by /api/stats (topbar) and /api/workspaces (
 """
 
 from collector.core.constants import _GUEST_NAMES_SQL
+from collector.services.count_cache import CountCache
 from collector.services.data_service import apply_brutforced, smart_dedup_creds
 
 
+_cache = CountCache()
+
+
 def count_workspace_creds(cur, workspace_id: int) -> int:
+    return _cache.get(cur, workspace_id, lambda: _count_workspace_creds(cur, workspace_id))
+
+
+def _count_workspace_creds(cur, workspace_id: int) -> int:
     """Unique creds: smart-deduped credentials + DISTINCT DPAPI secrets + custom_credentials.
 
     GUARD: single source of the CREDS counter — topbar stats and the projects

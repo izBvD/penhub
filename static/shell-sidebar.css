@@ -40,10 +40,6 @@
 }
 .sb-item:hover{color:var(--fg0);background:var(--bg3)}
 .sb-item.active{color:var(--a1);border-left-color:var(--a1);background:rgba(0,217,255,.05)}
-.sb-item.sb-admin.active{color:var(--a4);border-left-color:var(--a4);background:rgba(255,51,85,.05)}
-.sb-item.sb-dpapi.active{color:var(--a5);border-left-color:var(--a5);background:rgba(187,134,252,.05)}
-.sb-item.sb-acred.active{color:#e6a817;border-left-color:#e6a817;background:rgba(230,168,23,.05)}
-.sb-item.sb-vulns.active{color:var(--a3);border-left-color:var(--a3);background:rgba(240,136,62,.05)}
 /* ── Module items — glass tiles ─────────────────────────────────────────── */
 .sb-item.sb-nxc,
 .sb-item.sb-hk,

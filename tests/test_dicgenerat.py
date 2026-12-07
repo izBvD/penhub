@@ -430,3 +430,162 @@ def test_main_offline_end_to_end(tmp_path):
     assert "ivanov" in m and "ivanov123" in m   # --add-original
     assert "anov" in m                          # -b 2
     assert "ivan" in m                          # --additional-rule "-a 2"
+
+
+# ── Progress bar (cross-platform: TTY live bar vs piped milestone lines) ─────
+
+import io as _io
+
+
+class _FakeTTY(_io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_progress_tty_renders_live_bar():
+    s = _FakeTTY()
+    p = dg.Progress(4, label="логинов", stream=s)
+    assert p.enabled and p.is_tty
+    for _ in range(4):
+        p.update()
+    p.done()
+    out = s.getvalue()
+    assert "\r" in out                      # in-place update, carriage return
+    assert "\x1b" not in out                # no ANSI escapes (Windows-safe)
+    assert "100%" in out and "(4/4)" in out
+    assert "#" * 30 in out                  # full bar at completion
+    assert out.endswith("\n")               # done() ends the line
+
+
+def test_progress_piped_prints_milestone_lines():
+    s = _io.StringIO()                      # isatty() -> False
+    p = dg.Progress(10, label="логинов", stream=s)
+    assert p.enabled and not p.is_tty
+    for _ in range(10):
+        p.update()
+    p.done()
+    lines = s.getvalue().splitlines()
+    assert "\r" not in s.getvalue()         # piped: no carriage returns in a log
+    # one line per 10% milestone, 10 total
+    assert len(lines) == 10
+    assert lines[0].startswith("[*]  10% (1/10)")
+    assert lines[-1].startswith("[*] 100% (10/10)")
+
+
+def test_progress_updates_once_per_percent_on_large_totals():
+    s = _io.StringIO()
+    p = dg.Progress(1000, stream=s)
+    for _ in range(1000):
+        p.update()
+    # 1000 items but milestones only at each 10% → at most 10 lines, no flood
+    assert len(s.getvalue().splitlines()) == 10
+
+
+def test_progress_disabled_is_silent():
+    s = _FakeTTY()
+    p = dg.Progress(5, stream=s, enabled=False)
+    assert not p.enabled
+    for _ in range(5):
+        p.update()
+    p.done()
+    assert s.getvalue() == ""
+
+
+def test_progress_zero_total_is_silent():
+    s = _FakeTTY()
+    p = dg.Progress(0, stream=s)
+    assert not p.enabled
+    p.update()
+    p.done()
+    assert s.getvalue() == ""
+
+
+def test_main_no_progress_flag_silences_stderr(tmp_path, capsys):
+    src = tmp_path / "logins.txt"
+    src.write_text("ivanov\nadmin\n", encoding="utf-8")
+    rc = dg.main(["--offline-file", str(src), "--no-progress", "-o", str(tmp_path)])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "[*]" not in err                 # no progress / sort status on stderr
+
+
+# ── Sort/dedup phase progress (Python fallback only) ────────────────────────
+
+def test_dedup_sort_python_progress_two_phases(tmp_path, capsys):
+    src = tmp_path / "in.txt"
+    lines = [f"v{i:04d}" for i in range(50)]
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    dg._dedup_sort_python(str(src), out, total_lines=50, show_progress=True)
+    err = capsys.readouterr().err
+    assert "сортировка" in err        # phase 1 bar (read + chunk-sort)
+    assert "дедупликация" in err      # phase 2 bar (merge)
+    assert "100% (50/50)" in err      # sort phase reaches 100% of total_lines
+    assert out.read_text(encoding="utf-8").splitlines() == sorted(lines)
+
+
+def test_dedup_sort_python_progress_silent_when_disabled(tmp_path, capsys):
+    src = tmp_path / "in.txt"
+    src.write_text("b\na\na\n", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    dg._dedup_sort_python(str(src), out, total_lines=3, show_progress=False)
+    assert capsys.readouterr().err == ""
+    assert out.read_text(encoding="utf-8").splitlines() == ["a", "b"]
+
+
+def test_dedup_sort_python_progress_counts_across_chunks(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(dg, "_SORT_CHUNK_LINES", 20)  # force multiple chunks
+    src = tmp_path / "in.txt"
+    lines = [f"v{i:04d}" for i in range(100)]
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    dg._dedup_sort_python(str(src), out, total_lines=100, show_progress=True)
+    err = capsys.readouterr().err
+    # sort phase counts every input line across all 5 chunks → hits 100/100
+    assert "100% (100/100)" in err
+    assert out.read_text(encoding="utf-8").splitlines() == sorted(lines)
+
+
+# ── Bounded-fan-in merge (EMFILE fix) + disk hygiene ────────────────────────
+
+def test_dedup_sort_python_bounded_fanin_no_emfile(tmp_path, monkeypatch):
+    """Many small chunks + a tiny fan-in must NOT open every chunk at once
+    (that was the errno-24 "too many open files" bug). Force 1 line per chunk
+    and a fan-in of 2 → dozens of chunks merged in multi-pass rounds."""
+    monkeypatch.setattr(dg, "_SORT_CHUNK_LINES", 1)
+    monkeypatch.setattr(dg, "_MERGE_FANIN", 2)
+    src = tmp_path / "in.txt"
+    vals = [f"v{i:03d}" for i in range(50)] + ["v010", "v020"]  # a couple of dupes
+    src.write_text("\n".join(vals) + "\n", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    dg._dedup_sort_python(str(src), out)
+    assert out.read_text(encoding="utf-8").splitlines() == sorted(set(vals))
+
+
+def test_dedup_sort_python_cleans_up_chunk_and_merge_files(tmp_path, monkeypatch):
+    """After sorting, no leftover .chunk/.merge scratch files remain on disk
+    (progressive deletion + final cleanup)."""
+    monkeypatch.setattr(dg, "_SORT_CHUNK_LINES", 2)
+    monkeypatch.setattr(dg, "_MERGE_FANIN", 2)
+    src = tmp_path / "in.txt"
+    src.write_text("\n".join(f"v{i:03d}" for i in range(40)) + "\n", encoding="utf-8")
+    out = tmp_path / "sub" / "out.txt"
+    out.parent.mkdir()
+    dg._dedup_sort_python(str(src), out)
+    leftovers = [p.name for p in out.parent.iterdir()
+                 if p.suffix in (".chunk", ".merge")]
+    assert leftovers == []
+    assert out.read_text(encoding="utf-8").splitlines() == \
+        sorted(f"v{i:03d}" for i in range(40))
+
+
+def test_write_sorted_unique_python_path_no_temp_file(tmp_path, monkeypatch):
+    """write_sorted_unique on the Python path streams an iterable straight to a
+    sorted+unique file without a giant intermediate temp (disk optimisation)."""
+    monkeypatch.setattr(dg, "_have_gnu_sort", lambda: False)
+    monkeypatch.setattr(dg, "_SORT_CHUNK_LINES", 3)
+    out = tmp_path / "out.txt"
+    src = ["pear", "apple", "apple", "kiwi", "pear", "fig", "date", "fig"]
+    dg.write_sorted_unique(iter(src), out, tmp_path)
+    assert out.read_text(encoding="utf-8").splitlines() == sorted(set(src))
+    assert [p.name for p in tmp_path.iterdir()] == ["out.txt"]

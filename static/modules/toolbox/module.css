@@ -95,17 +95,6 @@
 .result-msg.info{color:var(--fg1)}
 .result-msg.warn{color:#e6a817}
 
-/* ── Error toast ──────────────────────────────────────────────────────────── */
-#tbErrToast{
-  position:fixed;bottom:48px;left:50%;
-  transform:translateX(-50%) translateY(6px);
-  background:rgba(255,51,85,.12);border:1px solid var(--a4);
-  color:var(--a4);padding:5px 20px;border-radius:20px;
-  font-size:11px;letter-spacing:3px;pointer-events:none;
-  opacity:0;transition:opacity .15s,transform .15s;z-index:999
-}
-#tbErrToast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-
 /* ── Block section headers ────────────────────────────────────────────────── */
 /* Full-bleed headers that span the card width (mirrors card padding 14px/16px) */
 .tb-block-hdr{

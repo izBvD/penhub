@@ -8,7 +8,7 @@ import collector.hashkiller_db as hk_db
 from fastapi import APIRouter, BackgroundTasks, Depends
 
 from collector.core.auth import verify_token
-from collector.core.models import AdminCredBody, LocalAdminCredBody, SyncPayload, ConfCheckResultIn, DirectoryListingIn
+from collector.core.models import AdminCredBody, LocalAdminCredBody
 from collector.db import db_cursor, get_or_create_workspace
 from collector.services import notification_service
 from collector.services.sync_service import normalize_password
@@ -17,13 +17,17 @@ router = APIRouter()
 
 
 @router.post("/api/sync", dependencies=[Depends(verify_token)])
-def sync_workspace(body: SyncPayload, background_tasks: BackgroundTasks):
+def sync_workspace(body: dict, background_tasks: BackgroundTasks):
+    # Raw dict body (no Pydantic): a large first sync carries ~600k nested rows and
+    # Pydantic's per-object validation is pure overhead for our own client's payload.
+    # Access is via .get() throughout; required fields simply resolve to None if absent
+    # (NOT NULL constraints then surface malformed input instead of a 422).
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    operator = body.operator
-    data = body.data
+    operator = body.get("operator", "unknown")
+    data = body.get("data") or {}
 
     with db_cursor() as cur:
-        wid = get_or_create_workspace(cur, body.workspace)
+        wid = get_or_create_workspace(cur, body.get("workspace"))
 
         # Timeline: capture the first accepted sync (even an empty one) as a one-time,
         # immutable snapshot. GUARD: workspace_config timeline_first_sync* keys are
@@ -57,111 +61,178 @@ def sync_workspace(body: SyncPayload, background_tasks: BackgroundTasks):
         # --- Hosts ---
         host_ip_to_id: dict[str, int] = {}
         host_hostname_to_id: dict[str, int] = {}
-        for h in data.hosts:
-            cur.execute("""
-                INSERT INTO hosts(
-                    workspace_id, ip, hostname, domain, os,
-                    dc, smbv1, signing, spooler, zerologon, petitpotam,
-                    nla, signing_required, channel_binding, port, banner,
-                    instances, operator, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(workspace_id, ip) DO UPDATE SET
-                    hostname        = COALESCE(excluded.hostname,        hostname),
-                    domain          = COALESCE(excluded.domain,          domain),
-                    os              = COALESCE(excluded.os,              os),
-                    dc              = COALESCE(excluded.dc,              dc),
-                    smbv1           = COALESCE(excluded.smbv1,           smbv1),
-                    signing         = COALESCE(excluded.signing,         signing),
-                    spooler         = COALESCE(excluded.spooler,         spooler),
-                    zerologon       = COALESCE(excluded.zerologon,       zerologon),
-                    petitpotam      = COALESCE(excluded.petitpotam,      petitpotam),
-                    nla             = COALESCE(excluded.nla,             nla),
-                    signing_required= COALESCE(excluded.signing_required,signing_required),
-                    channel_binding = COALESCE(excluded.channel_binding, channel_binding),
-                    port            = COALESCE(excluded.port,            port),
-                    banner          = COALESCE(excluded.banner,          banner),
-                    instances       = COALESCE(excluded.instances,       instances),
-                    updated_at      = excluded.updated_at
-                    -- GUARD: user-managed columns (hidden) are intentionally absent from DO UPDATE SET.
-                    -- They are controlled exclusively via /api/hosts/set_hidden.
-                    -- If you add a new user-managed column to hosts, do NOT include it here.
-            """, (
-                wid, h.ip, h.hostname, h.domain, h.os,
-                h.dc, h.smbv1, h.signing, h.spooler, h.zerologon, h.petitpotam,
-                h.nla, h.signing_required, h.channel_binding, h.port, h.banner,
-                h.instances, operator, now,
-            ))
+        # Pre-load the existing id/hostname maps in one query — removes a per-host
+        # SELECT on the idempotent re-sync path (99% of rows already exist).
+        for row in cur.execute(
+            "SELECT id, ip, hostname FROM hosts WHERE workspace_id=?", (wid,)
+        ).fetchall():
+            host_ip_to_id[row["ip"]] = row["id"]
+            if row["hostname"]:
+                host_hostname_to_id[row["hostname"]] = row["id"]
+
+        hosts = data.get("hosts", [])
+        new_host_ips = [h.get("ip") for h in hosts if h.get("ip") not in host_ip_to_id]
+
+        host_rows = [
+            (
+                wid, h.get("ip"), h.get("hostname"), h.get("domain"), h.get("os"),
+                h.get("dc"), h.get("smbv1"), h.get("signing"), h.get("spooler"),
+                h.get("zerologon"), h.get("petitpotam"), h.get("nla"),
+                h.get("signing_required"), h.get("channel_binding"), h.get("port"),
+                h.get("banner"), h.get("instances"), operator, now,
+            )
+            for h in hosts
+        ]
+        cur.executemany("""
+            INSERT INTO hosts(
+                workspace_id, ip, hostname, domain, os,
+                dc, smbv1, signing, spooler, zerologon, petitpotam,
+                nla, signing_required, channel_binding, port, banner,
+                instances, operator, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(workspace_id, ip) DO UPDATE SET
+                hostname        = COALESCE(excluded.hostname,        hostname),
+                domain          = COALESCE(excluded.domain,          domain),
+                os              = COALESCE(excluded.os,              os),
+                dc              = COALESCE(excluded.dc,              dc),
+                smbv1           = COALESCE(excluded.smbv1,           smbv1),
+                signing         = COALESCE(excluded.signing,         signing),
+                spooler         = COALESCE(excluded.spooler,         spooler),
+                zerologon       = COALESCE(excluded.zerologon,       zerologon),
+                petitpotam      = COALESCE(excluded.petitpotam,      petitpotam),
+                nla             = COALESCE(excluded.nla,             nla),
+                signing_required= COALESCE(excluded.signing_required,signing_required),
+                channel_binding = COALESCE(excluded.channel_binding, channel_binding),
+                port            = COALESCE(excluded.port,            port),
+                banner          = COALESCE(excluded.banner,          banner),
+                instances       = COALESCE(excluded.instances,       instances),
+                updated_at      = excluded.updated_at
+                -- GUARD: user-managed columns (hidden) are intentionally absent from DO UPDATE SET.
+                -- They are controlled exclusively via /api/hosts/set_hidden.
+                -- If you add a new user-managed column to hosts, do NOT include it here.
+        """, host_rows)
+
+        # Resolve ids for genuinely-new hosts only. Existing hosts keep their
+        # pre-loaded id. GUARD: a host whose hostname changed between syncs keeps its
+        # old name in host_hostname_to_id — harmless, because the nxc client always
+        # sends host_ip for shares (the hostname fallback is only for legacy callers).
+        for ip in new_host_ips:
             row = cur.execute(
-                "SELECT id, hostname FROM hosts WHERE workspace_id=? AND ip=?", (wid, h.ip)
+                "SELECT id, hostname FROM hosts WHERE workspace_id=? AND ip=?", (wid, ip)
             ).fetchone()
             if row:
-                host_ip_to_id[h.ip] = row["id"]
+                host_ip_to_id[ip] = row["id"]
                 if row["hostname"]:
                     host_hostname_to_id[row["hostname"]] = row["id"]
 
         # --- Credentials ---
         cred_key_to_id: dict[tuple, int] = {}
-        for c in data.credentials:
-            domain   = c.domain or ""
-            username = c.username or ""
-            credtype = c.credtype or "plaintext"
-            password, credtype = normalize_password(c.password or "", credtype)
-            # GUARD: user-managed columns (admin_cred, hidden) are intentionally omitted
-            # from the INSERT column list — they default to 0 for new rows.
-            # INSERT OR IGNORE means no UPDATE runs on conflict, so existing values
-            # are preserved automatically. Do NOT move these columns into any DO UPDATE SET.
-            # They are controlled exclusively via /api/credentials/set_admin_cred,
-            # /api/credentials/set_hidden, the domain_admin_list post-sync enrichment,
-            # and the honeypot auto-hide post-sync enrichment.
-            # If you add a new user-managed column to credentials, follow the same pattern.
-            cur.execute("""
-                INSERT OR IGNORE INTO credentials(
-                    workspace_id, proto, domain, username, password,
-                    credtype, pillaged_from_ip, pkey, operator, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?)
-            """, (wid, c.proto, domain, username, password, credtype,
-                  c.pillaged_from_ip, c.pkey, operator, now))
-            # Update pkey if provided and credential already existed
-            if c.pkey:
-                cur.execute(
-                    "UPDATE credentials SET pkey=? WHERE workspace_id=? AND proto=?"
-                    " AND domain=? AND username=? AND password=? AND credtype=?"
-                    " AND pkey IS NULL",
-                    (c.pkey, wid, c.proto, domain, username, password, credtype),
-                )
+        # Pre-load existing credentials in one query (idempotent re-sync path).
+        for row in cur.execute(
+            "SELECT id, proto, domain, username, password, credtype"
+            " FROM credentials WHERE workspace_id=?", (wid,)
+        ).fetchall():
+            cred_key_to_id[
+                (row["proto"], row["domain"], row["username"], row["password"], row["credtype"])
+            ] = row["id"]
+
+        new_cred_keys: list[tuple] = []
+        new_cred_rows: list[tuple] = []
+        for c in data.get("credentials", []):
+            domain   = c.get("domain") or ""
+            username = c.get("username") or ""
+            credtype = c.get("credtype") or "plaintext"
+            password, credtype = normalize_password(c.get("password") or "", credtype)
+            proto = c.get("proto")
+            key = (proto, domain, username, password, credtype)
+            if key in cred_key_to_id:
+                continue
+            new_cred_keys.append(key)
+            new_cred_rows.append(
+                (wid, proto, domain, username, password, credtype,
+                 c.get("pillaged_from_ip"), c.get("pkey"), operator, now)
+            )
+
+        # GUARD: user-managed columns (admin_cred, hidden) are intentionally omitted
+        # from the INSERT column list — they default to 0 for new rows.
+        # INSERT OR IGNORE means no UPDATE runs on conflict, so existing values
+        # are preserved automatically. Do NOT move these columns into any DO UPDATE SET.
+        # They are controlled exclusively via /api/credentials/set_admin_cred,
+        # /api/credentials/set_hidden, the domain_admin_list post-sync enrichment,
+        # and the honeypot auto-hide post-sync enrichment.
+        # If you add a new user-managed column to credentials, follow the same pattern.
+        cur.executemany("""
+            INSERT OR IGNORE INTO credentials(
+                workspace_id, proto, domain, username, password,
+                credtype, pillaged_from_ip, pkey, operator, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?)
+        """, new_cred_rows)
+
+        # Resolve ids for genuinely-new credentials only.
+        for key in new_cred_keys:
             row = cur.execute(
                 """SELECT id FROM credentials
                    WHERE workspace_id=? AND proto=? AND domain=?
                      AND username=? AND password=? AND credtype=?""",
-                (wid, c.proto, domain, username, password, credtype),
+                (wid, *key),
             ).fetchone()
             if row:
-                cred_key_to_id[(c.proto, domain, username, password, credtype)] = row["id"]
+                cred_key_to_id[key] = row["id"]
+
+        # Update pkey if provided and credential already existed (rare: VNC).
+        for c in data.get("credentials", []):
+            pkey = c.get("pkey")
+            if not pkey:
+                continue
+            domain   = c.get("domain") or ""
+            username = c.get("username") or ""
+            credtype = c.get("credtype") or "plaintext"
+            password, credtype = normalize_password(c.get("password") or "", credtype)
+            cur.execute(
+                "UPDATE credentials SET pkey=? WHERE workspace_id=? AND proto=?"
+                " AND domain=? AND username=? AND password=? AND credtype=?"
+                " AND pkey IS NULL",
+                (pkey, wid, c.get("proto"), domain, username, password, credtype),
+            )
 
         # --- Auth relations ---
-        for ar in data.auth_relations:
-            host_id = host_ip_to_id.get(ar.host_ip)
+        def _resolve_ar(ar):
+            host_id = host_ip_to_id.get(ar.get("host_ip"))
             if host_id is None:
-                continue
-            domain   = ar.cred_domain or ""
+                return None
+            domain   = ar.get("cred_domain") or ""
             password, credtype = normalize_password(
-                ar.cred_password or "", ar.cred_credtype or "plaintext"
+                ar.get("cred_password") or "", ar.get("cred_credtype") or "plaintext"
             )
             cred_id  = cred_key_to_id.get(
-                (ar.proto, domain, ar.cred_username, password, credtype)
+                (ar.get("proto"), domain, ar.get("cred_username"), password, credtype)
             )
             if cred_id is None:
-                continue
-            cur.execute("""
-                INSERT INTO auth_relations(
-                    workspace_id, proto, credential_id, host_id,
-                    relation_type, shell, operator, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?)
-                ON CONFLICT(workspace_id, proto, credential_id, host_id, relation_type)
-                DO UPDATE SET
-                    shell      = COALESCE(excluded.shell, shell),
-                    updated_at = excluded.updated_at
-            """, (wid, ar.proto, cred_id, host_id, ar.relation_type, ar.shell, operator, now))
+                return None
+            return (wid, ar.get("proto"), cred_id, host_id, ar.get("relation_type"),
+                    ar.get("shell"), operator, now)
+
+        # Resolve then sort by (credential_id, host_id): the UNIQUE + idx_auth_cred_ws
+        # b-tree inserts become sequential instead of landing on random pages — fewer
+        # page spills on bulk loads (the incoming nxc scan order is random w.r.t. those).
+        # Merge semantics are unchanged: INSERT ... ON CONFLICT is order-independent.
+        ar_rows = []
+        for ar in data.get("auth_relations", []):
+            row = _resolve_ar(ar)
+            if row is not None:
+                ar_rows.append(row)
+        ar_rows.sort(key=lambda r: (r[2], r[3]))
+
+        cur.executemany("""
+            INSERT INTO auth_relations(
+                workspace_id, proto, credential_id, host_id,
+                relation_type, shell, operator, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(workspace_id, proto, credential_id, host_id, relation_type)
+            DO UPDATE SET
+                shell      = COALESCE(excluded.shell, shell),
+                updated_at = excluded.updated_at
+        """, ar_rows)
 
         # --- Honeypot auto-hide: new credentials from struck hosts ---
         # GUARD: READ-ONLY access to hosts.honeypot here.
@@ -194,78 +265,91 @@ def sync_workspace(body: SyncPayload, background_tasks: BackgroundTasks):
         notification_service.emit_pwn3d(cur, wid, max_ar_before, now)
 
         # --- DPAPI secrets ---
-        for d in data.dpapi_secrets:
-            # GUARD: hidden is intentionally omitted — managed exclusively via /api/dpapi/set_hidden.
-            # INSERT OR IGNORE preserves existing hidden value on conflict.
-            cur.execute("""
-                INSERT OR IGNORE INTO dpapi_secrets(
-                    workspace_id, host_ip, dpapi_type, windows_user,
-                    username, password, url, operator, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?)
-            """, (wid, d.host_ip, d.dpapi_type, d.windows_user,
-                  d.username, d.password, d.url, operator, now))
+        # GUARD: hidden is intentionally omitted — managed exclusively via /api/dpapi/set_hidden.
+        # INSERT OR IGNORE preserves existing hidden value on conflict.
+        cur.executemany("""
+            INSERT OR IGNORE INTO dpapi_secrets(
+                workspace_id, host_ip, dpapi_type, windows_user,
+                username, password, url, operator, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)
+        """, [
+            (wid, d.get("host_ip"), d.get("dpapi_type"), d.get("windows_user"),
+             d.get("username"), d.get("password"), d.get("url"), operator, now)
+            for d in data.get("dpapi_secrets", [])
+        ])
 
         # --- Shares ---
-        for s in data.shares:
-            host_id = host_ip_to_id.get(s.host_ip or "")
-            if host_id is None and s.host_hostname:
-                host_id = host_hostname_to_id.get(s.host_hostname)
-            if host_id is None:
-                continue
-            cred_id = None
-            if s.cred_username is not None:
-                domain   = s.cred_domain or ""
-                password, credtype = normalize_password(
-                    s.cred_password or "", s.cred_credtype or "plaintext"
-                )
-                cred_id  = cred_key_to_id.get(
-                    (s.proto, domain, s.cred_username, password, credtype)
-                )
-            cur.execute("""
-                INSERT OR IGNORE INTO shares(
-                    workspace_id, host_id, credential_id, name, remark,
-                    read, write, operator, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?)
-            """, (wid, host_id, cred_id, s.name, s.remark,
-                  s.read, s.write, operator, now))
+        def _share_tuples():
+            for s in data.get("shares", []):
+                host_id = host_ip_to_id.get(s.get("host_ip") or "")
+                if host_id is None and s.get("host_hostname"):
+                    host_id = host_hostname_to_id.get(s.get("host_hostname"))
+                if host_id is None:
+                    continue
+                cred_id = None
+                if s.get("cred_username") is not None:
+                    domain   = s.get("cred_domain") or ""
+                    password, credtype = normalize_password(
+                        s.get("cred_password") or "", s.get("cred_credtype") or "plaintext"
+                    )
+                    cred_id  = cred_key_to_id.get(
+                        (s.get("proto") or "SMB", domain, s.get("cred_username"), password, credtype)
+                    )
+                yield (wid, host_id, cred_id, s.get("name"), s.get("remark"),
+                       s.get("read"), s.get("write"), operator, now)
+
+        cur.executemany("""
+            INSERT OR IGNORE INTO shares(
+                workspace_id, host_id, credential_id, name, remark,
+                read, write, operator, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)
+        """, _share_tuples())
 
         # --- SSH keys ---
-        for k in data.ssh_keys:
-            domain = k.cred_domain or ""
-            kpw, kct = normalize_password(k.cred_password or "", k.cred_credtype or "plaintext")
-            cred_id = cred_key_to_id.get(
-                ("SSH", domain, k.cred_username, kpw, kct)
-            )
-            if cred_id is None:
-                continue
-            cur.execute("""
-                INSERT OR IGNORE INTO ssh_keys(
-                    workspace_id, credential_id, key_data, operator, updated_at
-                ) VALUES(?,?,?,?,?)
-            """, (wid, cred_id, k.key_data, operator, now))
+        def _ssh_key_tuples():
+            for k in data.get("ssh_keys", []):
+                domain = k.get("cred_domain") or ""
+                kpw, kct = normalize_password(k.get("cred_password") or "", k.get("cred_credtype") or "plaintext")
+                cred_id = cred_key_to_id.get(
+                    ("SSH", domain, k.get("cred_username"), kpw, kct)
+                )
+                if cred_id is None:
+                    continue
+                yield (wid, cred_id, k.get("key_data"), operator, now)
+
+        cur.executemany("""
+            INSERT OR IGNORE INTO ssh_keys(
+                workspace_id, credential_id, key_data, operator, updated_at
+            ) VALUES(?,?,?,?,?)
+        """, _ssh_key_tuples())
 
         # --- Conf checks results ---
-        for cc in data.conf_checks_results:
-            host_id = host_ip_to_id.get(cc.host_ip)
-            if host_id is None:
-                continue
-            cur.execute("""
-                INSERT INTO conf_checks_results(
-                    workspace_id, host_id, check_name, secure, reasons, operator, updated_at
-                ) VALUES(?,?,?,?,?,?,?)
-                ON CONFLICT(workspace_id, host_id, check_name) DO UPDATE SET
-                    secure     = excluded.secure,
-                    reasons    = excluded.reasons,
-                    updated_at = excluded.updated_at
-            """, (wid, host_id, cc.check_name, cc.secure, cc.reasons, operator, now))
+        def _conf_check_tuples():
+            for cc in data.get("conf_checks_results", []):
+                host_id = host_ip_to_id.get(cc.get("host_ip"))
+                if host_id is None:
+                    continue
+                yield (wid, host_id, cc.get("check_name"), cc.get("secure"), cc.get("reasons"), operator, now)
+
+        cur.executemany("""
+            INSERT INTO conf_checks_results(
+                workspace_id, host_id, check_name, secure, reasons, operator, updated_at
+            ) VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(workspace_id, host_id, check_name) DO UPDATE SET
+                secure     = excluded.secure,
+                reasons    = excluded.reasons,
+                updated_at = excluded.updated_at
+        """, _conf_check_tuples())
 
         # --- Directory listings (FTP dirs, NFS shares) ---
-        for dl in data.directory_listings:
-            cur.execute("""
-                INSERT OR IGNORE INTO directory_listings(
-                    workspace_id, proto, host_ip, username, data, operator, updated_at
-                ) VALUES(?,?,?,?,?,?,?)
-            """, (wid, dl.proto, dl.host_ip, dl.username, dl.data, operator, now))
+        cur.executemany("""
+            INSERT OR IGNORE INTO directory_listings(
+                workspace_id, proto, host_ip, username, data, operator, updated_at
+            ) VALUES(?,?,?,?,?,?,?)
+        """, [
+            (wid, dl.get("proto"), dl.get("host_ip"), dl.get("username"), dl.get("data"), operator, now)
+            for dl in data.get("directory_listings", [])
+        ])
 
         # --- Vuln findings (collector_dc/hosts via nxc-vulns.db) ---
         # Tri-state is_vulnerable: 1=vulnerable, 0=checked-clean, NULL=could-not-check.
@@ -273,25 +357,27 @@ def sync_workspace(body: SyncPayload, background_tasks: BackgroundTasks):
         # rank() ranks the tri-state; >= lets an equal-rank resync refresh details/timestamp
         # (latest-timestamp tiebreak), while a strictly-lower-rank result never downgrades.
         _RANK = "CASE WHEN {x}=1 THEN 2 WHEN {x}=0 THEN 1 ELSE 0 END"
-        for vf in data.vuln_findings:
-            cur.execute(f"""
-                INSERT INTO vuln_findings(
-                    workspace_id, ip, hostname, domain, protocol, port,
-                    vuln_name, is_vulnerable, details, operator, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(workspace_id, ip, vuln_name) DO UPDATE SET
-                    is_vulnerable = excluded.is_vulnerable,
-                    details       = excluded.details,
-                    hostname      = COALESCE(excluded.hostname, hostname),
-                    domain        = COALESCE(excluded.domain,   domain),
-                    protocol      = COALESCE(excluded.protocol, protocol),
-                    port          = COALESCE(excluded.port,     port),
-                    operator      = excluded.operator,
-                    updated_at    = excluded.updated_at
-                WHERE ({_RANK.format(x='excluded.is_vulnerable')})
-                   >= ({_RANK.format(x='vuln_findings.is_vulnerable')})
-            """, (wid, vf.ip, vf.hostname, vf.domain, vf.protocol, vf.port,
-                  vf.vuln_name, vf.is_vulnerable, vf.details, operator, now))
+        cur.executemany(f"""
+            INSERT INTO vuln_findings(
+                workspace_id, ip, hostname, domain, protocol, port,
+                vuln_name, is_vulnerable, details, operator, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(workspace_id, ip, vuln_name) DO UPDATE SET
+                is_vulnerable = excluded.is_vulnerable,
+                details       = excluded.details,
+                hostname      = COALESCE(excluded.hostname, hostname),
+                domain        = COALESCE(excluded.domain,   domain),
+                protocol      = COALESCE(excluded.protocol, protocol),
+                port          = COALESCE(excluded.port,     port),
+                operator      = excluded.operator,
+                updated_at    = excluded.updated_at
+            WHERE ({_RANK.format(x='excluded.is_vulnerable')})
+               >= ({_RANK.format(x='vuln_findings.is_vulnerable')})
+        """, [
+            (wid, vf.get("ip"), vf.get("hostname"), vf.get("domain"), vf.get("protocol"), vf.get("port"),
+             vf.get("vuln_name"), vf.get("is_vulnerable"), vf.get("details"), operator, now)
+            for vf in data.get("vuln_findings", [])
+        ])
 
         # --- Domain Admin Watchlist: post-sync enrichment ---
         # GUARD: READ-ONLY access to domain_admin_list here.
@@ -324,7 +410,7 @@ def sync_workspace(body: SyncPayload, background_tasks: BackgroundTasks):
     # Auto-lookup new hashes in HK DB (idempotent — only fills NULL brutforced)
     background_tasks.add_task(hk_db.auto_lookup_workspace, wid)
 
-    return {"ok": True, "workspace": body.workspace}
+    return {"ok": True, "workspace": body.get("workspace")}
 
 
 @router.post("/api/credentials/set_admin_cred", dependencies=[Depends(verify_token)])

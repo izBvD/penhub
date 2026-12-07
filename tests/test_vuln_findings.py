@@ -208,6 +208,32 @@ def test_pivot_merge_zerologon_from_hostcol(auth_client, ws):
     assert r is not None and r["zerologon"] == 1
 
 
+def test_pivot_enum_cve_finding(auth_client, ws):
+    """A collector_enum_cve finding (slug cve_2025_33073) surfaces in the pivot."""
+    name, wid = ws
+    _sync(auth_client, name, hosts=[_host("10.9.0.1")],
+          findings=[_finding("10.9.0.1", "cve_2025_33073", 1, "Relay possible")])
+    r = _row(_vulns(auth_client, wid), "10.9.0.1")
+    assert r is not None, "vulnerable host must appear in ALL"
+    assert r["cve_2025_33073"] == 1
+
+
+def test_export_vulns_has_enum_cve_column(auth_client, ws):
+    """The new CVE column is present in the VULNS XLSX export (headers + cells)."""
+    from collector.core.constants import VULN_COLUMNS
+    name, wid = ws
+    _sync(auth_client, name, hosts=[_host("10.9.0.2")],
+          findings=[_finding("10.9.0.2", "cve_2025_33073", 1, "Relay possible")])
+    r = auth_client.get(f"/api/export/xlsx?workspace_id={wid}&view=vulns")
+    wb = openpyxl.load_workbook(BytesIO(r.content))
+    ws_xl = wb.active
+    headers = [ws_xl.cell(1, c).value for c in range(1, 5 + len(VULN_COLUMNS))]
+    assert "CVE-2025-33073 NTLM Reflection" in headers
+    data_row = [ws_xl.cell(2, c).value for c in range(1, 5 + len(VULN_COLUMNS))]
+    by_label = dict(zip(headers, data_row))
+    assert by_label["CVE-2025-33073 NTLM Reflection"] == "YES"
+
+
 def test_pivot_filter_by_vuln_slug(auth_client, ws):
     name, wid = ws
     _sync(auth_client, name,

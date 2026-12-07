@@ -149,7 +149,7 @@ do_install() {
     # Install NXC custom modules to ~/.nxc/modules/
     local nxc_modules_dir="$HOME/.nxc/modules"
     local modules_installed=0
-    for module in collector_dc.py collector_hosts.py; do
+    for module in collector_dc.py collector_hosts.py collector_enum_cve.py; do
         if [[ -f "$SCRIPT_DIR/$module" ]]; then
             mkdir -p "$nxc_modules_dir"
             cp "$SCRIPT_DIR/$module" "$nxc_modules_dir/$module"
@@ -224,7 +224,7 @@ do_uninstall() {
     done
 
     # Remove NXC custom modules
-    for module in collector_dc.py collector_hosts.py; do
+    for module in collector_dc.py collector_hosts.py collector_enum_cve.py; do
         local mod_path="$HOME/.nxc/modules/$module"
         if [[ -f "$mod_path" ]]; then
             rm -f "$mod_path"
@@ -454,6 +454,7 @@ Usage:
       Installs: nxc_updater, nxc_collector, nxce, dicgenerat (if present).
       NXC modules: collector_dc.py → ~/.nxc/modules/collector_dc.py
                    collector_hosts.py → ~/.nxc/modules/collector_hosts.py
+                   collector_enum_cve.py → ~/.nxc/modules/collector_enum_cve.py
       If already installed — overwrites scripts, updates cron, keeps config.
       Must be run from the directory containing nxc_updater.py.
 

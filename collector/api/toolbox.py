@@ -23,7 +23,7 @@ from collector.db import db_cursor
 router = APIRouter()
 
 
-_SCRIPT_FILES = ["nxc_collector", "nxce.py", "nxc_updater.py", "dicgenerat.py", "collector_dc.py", "collector_hosts.py"]
+_SCRIPT_FILES = ["nxc_collector", "nxce.py", "nxc_updater.py", "dicgenerat.py", "collector_dc.py", "collector_hosts.py", "collector_enum_cve.py"]
 
 
 # ── Block 1: Custom import ────────────────────────────────────────────────────
@@ -327,7 +327,7 @@ async def custom_import_upload(
 
 @router.get("/api/toolbox/scripts", dependencies=[Depends(verify_token)])
 def toolbox_scripts():
-    """Download ZIP with operator scripts: nxc_collector, nxce.py, nxc_updater.py."""
+    """Download ZIP with all operator scripts listed in _SCRIPT_FILES."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for name in _SCRIPT_FILES:

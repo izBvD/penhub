@@ -18,7 +18,13 @@ def get_db() -> sqlite3.Connection:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA cache_size=-32768")
+        # 256 MiB page cache (lazily allocated): keeps more of the auth_relations
+        # indexes hot during bulk sync inserts, which otherwise degrade to random
+        # disk I/O once the index b-trees exceed the cache.
+        conn.execute("PRAGMA cache_size=-262144")
+        # Memory-mapped I/O: reads pages straight from the mapping, skipping a
+        # read() syscall + buffer copy per page — ~30-40% faster large reads.
+        conn.execute("PRAGMA mmap_size=268435456")
         conn.execute("PRAGMA temp_store=MEMORY")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=30000")
@@ -174,7 +180,6 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_creds_acred   ON credentials(workspace_id, admin_cred);
             CREATE INDEX IF NOT EXISTS idx_auth_ws       ON auth_relations(workspace_id);
             CREATE INDEX IF NOT EXISTS idx_auth_proto_rel ON auth_relations(workspace_id, proto, relation_type);
-            CREATE INDEX IF NOT EXISTS idx_auth_cred     ON auth_relations(credential_id);
             CREATE INDEX IF NOT EXISTS idx_auth_host     ON auth_relations(host_id);
             CREATE INDEX IF NOT EXISTS idx_dpapi_ws      ON dpapi_secrets(workspace_id);
             CREATE INDEX IF NOT EXISTS idx_shares_ws     ON shares(workspace_id);
@@ -257,6 +262,13 @@ def init_db():
                 "CREATE INDEX IF NOT EXISTS idx_auth_cred_ws"
                 " ON auth_relations(credential_id, workspace_id)"
             )
+        except sqlite3.OperationalError:
+            pass
+        # Migration v2.11: drop idx_auth_cred — a strict prefix of idx_auth_cred_ws
+        # (credential_id, workspace_id), so every credential_id lookup can use the
+        # covering index. Fewer b-tree writes per relation insert + smaller DB.
+        try:
+            cur.execute("DROP INDEX IF EXISTS idx_auth_cred")
         except sqlite3.OperationalError:
             pass
 

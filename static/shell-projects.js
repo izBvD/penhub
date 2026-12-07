@@ -136,9 +136,24 @@ function toggleLive() {
   document.getElementById('liveBtn').classList.toggle('on', liveOn);
   if (liveOn) startLive(); else stopLive();
 }
+let liveRefreshPending = false;
 function startLive() {
-  if (liveTimer) clearInterval(liveTimer);
-  liveTimer = setInterval(() => { if (ws) { _keepScroll = true; loadData(); loadStats(); } }, LIVE_MS);
+  stopLive();
+  if (!liveOn) return;
+  liveTimer = setInterval(async () => {
+    if (!ws || document.hidden || liveRefreshPending || pendingTableLoads) return;
+    liveRefreshPending = true;
+    try {
+      const reads = [loadStats()];
+      if (Shell.isActive('nxc-collector')) {
+        _keepScroll = true;
+        reads.push(loadData());
+      }
+      await Promise.allSettled(reads);
+    } finally {
+      liveRefreshPending = false;
+    }
+  }, LIVE_MS);
 }
 function stopLive() {
   if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }

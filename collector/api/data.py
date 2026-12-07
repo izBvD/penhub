@@ -20,34 +20,54 @@ from fastapi import APIRouter, Depends
 from collector.core.auth import verify_token
 from collector.core.constants import _GUEST_NAMES_SQL, VULN_COLUMNS
 from collector.db import db_cursor
+from collector.services.count_cache import CountCache
 from collector.services.data_service import dedup_results
 from collector.services.stats_service import count_workspace_creds
 
 router = APIRouter()
 
+_count_cache = CountCache()
+
+
+def _count_cached(cur, sql: str, params: list) -> int:
+    """COUNT(*) reused until the data changes.
+
+    The paginated endpoints recompute an identical COUNT(*) on every page request;
+    for /api/results that is a 3-table join (~70 ms × 300 pages ≈ 21 s on large
+    workspaces). Reuse the last result while the DB is unchanged (see CountCache).
+    """
+    return _count_cache.get(
+        cur, (sql, tuple(params)),
+        lambda: cur.execute(sql, params).fetchone()[0],
+    )
+
 
 @router.get("/api/stats", dependencies=[Depends(verify_token)])
 def get_stats(workspace_id: int):
     with db_cursor() as cur:
-        hosts = cur.execute(
-            "SELECT COUNT(DISTINCT ip) FROM hosts WHERE workspace_id=? AND hidden = 0", (workspace_id,)
-        ).fetchone()[0]
+        hosts = _count_cached(
+            cur, "SELECT COUNT(DISTINCT ip) FROM hosts WHERE workspace_id=? AND hidden = 0",
+            [workspace_id],
+        )
         creds = count_workspace_creds(cur, workspace_id)
-        admin = cur.execute(
+        admin = _count_cached(
+            cur,
             "SELECT COUNT(DISTINCT ar.host_id) FROM auth_relations ar"
             " JOIN hosts h ON h.id = ar.host_id AND h.hidden = 0"
             " JOIN credentials c ON c.id = ar.credential_id AND c.hidden = 0"
             " WHERE ar.workspace_id=? AND ar.relation_type='admin'",
-            (workspace_id,)
-        ).fetchone()[0]
-        dpapi = cur.execute(
-            "SELECT COUNT(*) FROM dpapi_secrets WHERE workspace_id=? AND hidden = 0", (workspace_id,)
-        ).fetchone()[0]
-        domains = cur.execute(
+            [workspace_id],
+        )
+        dpapi = _count_cached(
+            cur, "SELECT COUNT(*) FROM dpapi_secrets WHERE workspace_id=? AND hidden = 0",
+            [workspace_id],
+        )
+        domains = _count_cached(
+            cur,
             "SELECT COUNT(DISTINCT domain) FROM credentials"
             " WHERE workspace_id=? AND domain!='' AND hidden = 0",
-            (workspace_id,)
-        ).fetchone()[0]
+            [workspace_id],
+        )
     return {
         "hosts": hosts, "creds": creds, "admin": admin,
         "dpapi": dpapi, "domains": domains,
@@ -68,6 +88,7 @@ def get_results(
     page: int = 1,
     limit: int = 100,
     dedup: bool = False,
+    after_id: Optional[int] = None,
 ):
     conditions = ["ar.workspace_id = ?", "c.hidden = 0", "h.hidden = 0"]
     params: list = [workspace_id]
@@ -104,22 +125,31 @@ def get_results(
         params += [search] * 7
 
     where = " AND ".join(conditions)
-    base_q = f"""
+    from_q = """
         FROM auth_relations ar
         JOIN hosts h ON ar.host_id = h.id
         JOIN credentials c ON ar.credential_id = c.id
-        WHERE {where}
     """
+    base_q = f"{from_q} WHERE {where}"
+
+    # Keyset cursor for the pull path (non-dedup): ar.id < after_id, DESC order.
+    # GUARD: after_id is only meaningful without dedup (dedup loads ALL rows).
+    select_where = where
+    select_params = list(params)
+    if after_id is not None:
+        select_where = f"{where} AND ar.id < ?"
+        select_params.append(after_id)
 
     select_q = f"""
         SELECT
-            ar.proto, ar.relation_type,
+            ar.proto, ar.relation_type, ar.id AS id,
             h.ip, h.hostname, h.domain AS host_domain, h.os,
             h.smbv1, h.signing, h.spooler, h.zerologon, h.petitpotam,
             h.instances, h.port AS host_port, h.banner AS host_banner,
             c.domain AS cred_domain, c.username, c.password, c.credtype,
             c.brutforced, c.admin_cred, c.local_admin_cred, c.pkey, ar.shell, ar.operator
-        {base_q}
+        {from_q}
+        WHERE {select_where}
         ORDER BY ar.id DESC
     """
 
@@ -129,7 +159,7 @@ def get_results(
             # For large workspaces this can be slow — used by the results views
             # ([+]/PWN3D! for every proto and the ALL tab) with the UNIQ filter on.
             # Mirrors client-side deduplicateRows() logic exactly (host-aware key).
-            all_rows = [dict(r) for r in cur.execute(select_q, params).fetchall()]
+            all_rows = [dict(r) for r in cur.execute(select_q, select_params).fetchall()]
             deduped = dedup_results(all_rows)
             total = len(deduped)
             if limit > 0:
@@ -138,13 +168,20 @@ def get_results(
             else:
                 rows = deduped
         else:
-            total = cur.execute(f"SELECT COUNT(*) {base_q}", params).fetchone()[0]
-            offset = (page - 1) * limit
-            rows = [
-                dict(r) for r in cur.execute(
-                    select_q + " LIMIT ? OFFSET ?", params + [limit, offset]
-                ).fetchall()
-            ]
+            total = _count_cached(cur, f"SELECT COUNT(*) {base_q}", params)
+            if after_id is not None:
+                rows = [
+                    dict(r) for r in cur.execute(
+                        select_q + " LIMIT ?", select_params + [limit]
+                    ).fetchall()
+                ]
+            else:
+                offset = (page - 1) * limit
+                rows = [
+                    dict(r) for r in cur.execute(
+                        select_q + " LIMIT ? OFFSET ?", select_params + [limit, offset]
+                    ).fetchall()
+                ]
 
     return {"rows": rows, "total": total}
 
@@ -163,6 +200,7 @@ def get_credentials(
     hidden: Optional[bool] = None,  # True = only hidden; default = only visible
     page: int = 1,
     limit: int = 100,
+    after_id: Optional[int] = None,
 ):
     conditions = ["c.workspace_id = ?"]
     params: list = [workspace_id]
@@ -207,25 +245,41 @@ def get_credentials(
         params += [search] * 7
 
     where = " AND ".join(conditions)
-    base_q = f"""
+    from_q = """
         FROM credentials c
         LEFT JOIN hosts h ON h.workspace_id = c.workspace_id AND h.ip = c.pillaged_from_ip
-        WHERE {where}
+    """
+    base_q = f"{from_q} WHERE {where}"
+
+    # Keyset cursor for the pull path: c.id < after_id, DESC order.
+    select_where = where
+    select_params = list(params)
+    if after_id is not None:
+        select_where = f"{where} AND c.id < ?"
+        select_params.append(after_id)
+
+    select_sql = f"""
+        SELECT
+            c.proto, c.domain, c.username, c.password, c.credtype,
+            c.brutforced, c.admin_cred, c.local_admin_cred, c.pillaged_from_ip, c.pkey,
+            h.hostname AS pillaged_from_hostname,
+            c.id AS id, c.operator
+        {from_q}
+        WHERE {select_where}
+        ORDER BY c.id DESC
     """
 
     with db_cursor() as cur:
-        total = cur.execute(f"SELECT COUNT(*) {base_q}", params).fetchone()[0]
-        offset = (page - 1) * limit
-        rows = cur.execute(f"""
-            SELECT
-                c.proto, c.domain, c.username, c.password, c.credtype,
-                c.brutforced, c.admin_cred, c.local_admin_cred, c.pillaged_from_ip, c.pkey,
-                h.hostname AS pillaged_from_hostname,
-                c.operator
-            {base_q}
-            ORDER BY c.id DESC
-            LIMIT ? OFFSET ?
-        """, params + [limit, offset]).fetchall()
+        total = _count_cached(cur, f"SELECT COUNT(*) {base_q}", params)
+        if after_id is not None:
+            rows = cur.execute(
+                select_sql + " LIMIT ?", select_params + [limit]
+            ).fetchall()
+        else:
+            offset = (page - 1) * limit
+            rows = cur.execute(
+                select_sql + " LIMIT ? OFFSET ?", select_params + [limit, offset]
+            ).fetchall()
 
     return {"rows": [dict(r) for r in rows], "total": total}
 
@@ -237,6 +291,7 @@ def get_dpapi(
     page: int = 1,
     limit: int = 100,
     hidden: Optional[bool] = None,
+    after_id: Optional[int] = None,
 ):
     conditions = ["workspace_id = ?"]
     params: list = [workspace_id]
@@ -250,17 +305,33 @@ def get_dpapi(
         params += [search] * 5
 
     where = " AND ".join(conditions)
+
+    # Keyset cursor for the pull path: id < after_id, DESC order.
+    select_where = where
+    select_params = list(params)
+    if after_id is not None:
+        select_where = f"{where} AND id < ?"
+        select_params.append(after_id)
+
+    select_sql = f"""
+        SELECT id, host_ip, dpapi_type, windows_user, username, password, url, operator
+        FROM dpapi_secrets WHERE {select_where}
+        ORDER BY id DESC
+    """
+
     with db_cursor() as cur:
-        total = cur.execute(
-            f"SELECT COUNT(*) FROM dpapi_secrets WHERE {where}", params
-        ).fetchone()[0]
-        offset = (page - 1) * limit
-        rows = cur.execute(f"""
-            SELECT id, host_ip, dpapi_type, windows_user, username, password, url, operator
-            FROM dpapi_secrets WHERE {where}
-            ORDER BY id DESC
-            LIMIT ? OFFSET ?
-        """, params + [limit, offset]).fetchall()
+        total = _count_cached(
+            cur, f"SELECT COUNT(*) FROM dpapi_secrets WHERE {where}", params
+        )
+        if after_id is not None:
+            rows = cur.execute(
+                select_sql + " LIMIT ?", select_params + [limit]
+            ).fetchall()
+        else:
+            offset = (page - 1) * limit
+            rows = cur.execute(
+                select_sql + " LIMIT ? OFFSET ?", select_params + [limit, offset]
+            ).fetchall()
 
     return {"rows": [dict(r) for r in rows], "total": total}
 

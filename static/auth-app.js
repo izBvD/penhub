@@ -1,6 +1,6 @@
 /* PenHub Access Terminal — precompiled (no Babel needed).
    Modified from Claude Design source: real /api/login integration. */
-const { Logo, Button } = window.PenHubDesignSystem_d18661;
+const { Button } = window.PenHubDesignSystem_d18661;
 
 /* ── Fabricated credential generators (all data is fake) ─────────────────── */
 const HEX = "0123456789abcdef";

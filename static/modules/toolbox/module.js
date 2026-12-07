@@ -243,12 +243,4 @@ const TBModule = {
     const el = this._g(id);
     if (el) { el.textContent = msg; el.className = 'result-msg' + (cls ? ' ' + cls : ''); }
   },
-
-  // ── Error toast ──────────────────────────────────────────────────────────
-  _showErr() {
-    const t = this._g('tbErrToast');
-    if (!t) return;
-    t.classList.add('show');
-    setTimeout(() => t.classList.remove('show'), 1200);
-  },
 };
