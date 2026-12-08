@@ -1,5 +1,39 @@
 # What's New
 
+## PenHub v1.2
+
+This release is about speed and scale. Once a project grows to hundreds of thousands of hosts and millions of logins, the old code had a hard time keeping up; that part is fixed now. The vulnerability view also got a lot more useful, and the interface itself is easier to move around in.
+
+### Making the database keep up
+
+The old server handled synced data one row at a time. That's fine for a small project and painful for a big one. Now the server reads its reference data once and writes everything in bulk, and the operator's client sends very large lists of links in chunks, so a single request no longer times out and the database lock is held for a shorter time. The links also go in sorted, which keeps the database file growing evenly instead of bouncing around the disk. Counters that the dashboard asks for are cached until the data actually changes, so a refresh on a huge project is instant rather than a few seconds of waiting. I gave the operator's local copy the same treatment, and the browser stopped asking for the same numbers over and over.
+
+One trade-off: because a push can arrive in chunks, a new login that only touches an already-hidden (honeypot) host and shows up in a later chunk may not be hidden automatically right away. It's rare, and it's noted in the code.
+
+### Catching unpatched systems earlier
+
+`collector_enum_cve` is a copy of nxc's own `enum_cve` module, changed to write its results into the database so they reach PenHub. It reads each machine's Windows version and patch level and flags ten known privilege-escalation and relay issues: NTLM reflection, ghost service names, certificate-template abuse, and a few Kerberos and KB fixes. It installs with the other two custom modules through `--install`. After the next sync the findings show up in the app. It records a result only when it's sure, vulnerable or clean, and stays quiet when it can't tell.
+
+### A bigger vulnerability board
+
+That new module adds ten columns to the VULNS board in NXC Collector, spread across the remote and coerce groups, so the board now has twenty-seven. The three states are the same as before: vulnerable, clean, no data. The AND filter still narrows the list to hosts that are vulnerable in every chosen category. The Excel export matches the board exactly, and when an SMB scan and a module disagree, the stronger result wins.
+
+### Easier navigation around a project
+
+The controls that used to be scattered now sit in one bar at the top of NXC Collector. **PROTOCOLS** shows or hides the protocol row, while **VULNS**, **ADM CREDS** and **CUSTOM** stand next to it as their own buttons instead of hiding inside that row. A separate filter row stays put below the sub-filters, so the local table search is always in the same spot. When you're in one of the special views and press **PROTOCOLS**, the app now leaves that view cleanly — the vulnerability or admin filters reset and the protocol row opens — instead of carrying the old filters along. Combined with the grouped, labelled VULNS board, it's far less guesswork to tell where you are and how to get back.
+
+### Local admins, rebuilt
+
+The local admin finder moved out of the NXC Collector toolbar into its own **LOCAL ADMIN FOUNDER** block in Reports, and it was reworked. It now works out on its own which accounts are truly local: it derives the AD domains from the data (so multi-domain forests and `CORP\Administrator` vs `WS01\Administrator` collisions are handled), then sorts accounts into confidence tiers — those proven admin on SMB, and those whose local secret is reused across two or more machines (the shared local Administrator that is a lateral-movement goldmine). Guest and empty passwords are dropped. One click on **↓ LOCAL ADMINS** gives an XLSX with three sections in the same sheet: LOCAL ADMINS, REUSED LOCAL CREDENTIALS, and ALL LOCAL CREDENTIALS — the full superset, single-machine accounts included.
+
+### Hints, now in Russian too
+
+Explanations were added where they were missing: under the upload buttons in HashKiller, under the delete and copy actions, and in the operator-scripts block in Toolbox. The **HOW TO USE** panels — in Toolbox and both HashKiller blocks — now carry a pair of **ENG / RUS** buttons, English by default, with the Russian written the way an operator actually talks rather than machine-translated. The VULNS board also shows a one-line reminder of what **Combine filters** does: OFF means one filter at a time, ON means a host has to match every filter you picked.
+
+### Excluding hosts by list and CIDR
+
+The old way of hiding a host was one click at a time. There's now a dedicated **EXCLUSIONS** block in Toolbox where you keep a list of rules: plain IPv4 addresses, CIDR ranges (`10.0.0.0/24`), or exact hostnames (case-insensitive), one per line with `#` comments allowed. Excluded hosts and everything tied to them drop out of the working views, exports and reports without being deleted from the database. A **CHECK** button previews how many hosts, credentials and DPAPI secrets would be hidden or shown before you commit, and **SAVE** applies the list. Removing a rule brings the data straight back — nothing is ever deleted. If a host is covered by a broader CIDR or hostname rule, manage mode won't quietly overwrite it; it tells you to change the list instead. New data that lands on an excluded host during a sync is hidden automatically. The list is capped at 128 KB and 5,000 lines, and a bad line is reported with its line number.
+
 ## PenHub v1.1
 
 ### 🆕 New module — Reports 📄

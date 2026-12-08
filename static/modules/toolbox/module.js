@@ -12,6 +12,7 @@ const TBModule = {
     await this._fetchServerInfo();
     if (this._wsId) {
       await this._loadWsConfig();
+      await this._loadExclusions();
       // Reset DAL fields on every workspace activation — domain context is workspace-specific
       const dalDom = this._g('dalDomain');
       if (dalDom) dalDom.value = '';
@@ -238,7 +239,70 @@ const TBModule = {
     if (arrow) arrow.style.transform = body.hidden ? '' : 'rotate(90deg)';
   },
 
+  // ── HOW TO USE language switch (ENG / RUS, per block) ──────────────────────
+  setHowLang(suffix, lang) {
+    const body = this._g('tbHowToBody' + suffix);
+    if (!body) return;
+    body.querySelectorAll('.how-lang-btn').forEach(b =>
+      b.classList.toggle('active', b.dataset.lang === lang));
+    const en = body.querySelector('.how-pre-en');
+    const ru = body.querySelector('.how-pre-ru');
+    if (en) en.hidden = (lang !== 'en');
+    if (ru) ru.hidden = (lang !== 'ru');
+  },
+
   // ── Message helper (mirrors hashkiller pattern) ──────────────────────────
+  async _loadExclusions() {
+    try {
+      const r = await apiFetch(`/api/toolbox/exclusions/${this._wsId}`);
+      const d = await r.json();
+      const el = this._g('tbExclusionsText');
+      if (el) el.value = d.text || '';
+    } catch (e) {
+      if (String(e && e.message) !== '401')
+        this._setMsg('tbExclusionsResult', 'Load failed: ' + (e && e.message ? e.message : e), 'err');
+    }
+  },
+
+  async _putExclusions(preview) {
+    const el = this._g('tbExclusionsText');
+    const text = el ? el.value : '';
+    const r = await apiFetch(`/api/toolbox/exclusions/${this._wsId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, preview })
+    });
+    if (!r.ok) {
+      let msg = 'Server error: ' + r.status;
+      try {
+        const d = await r.json();
+        if (d && d.detail && Array.isArray(d.detail.errors))
+          msg = d.detail.errors.map(x => `line ${x.line}: ${x.reason}`).join('; ');
+        else if (d && d.detail) msg = String(d.detail);
+      } catch (_) {}
+      this._setMsg('tbExclusionsResult', msg, 'err');
+      return null;
+    }
+    return await r.json();
+  },
+
+  async checkExclusions() {
+    if (!this._wsId) { this._setMsg('tbExclusionsResult', 'No workspace selected', 'err'); return; }
+    const d = await this._putExclusions(true);
+    if (!d) return;
+    this._setMsg('tbExclusionsResult',
+      `Would hide: hosts ${d.hosts_hidden}, creds ${d.creds_hidden}, dpapi ${d.dpapi_hidden}; show: hosts ${d.hosts_shown}, creds ${d.creds_shown}, dpapi ${d.dpapi_shown}`, 'info');
+  },
+
+  async saveExclusions() {
+    if (!this._wsId) { this._setMsg('tbExclusionsResult', 'No workspace selected', 'err'); return; }
+    const d = await this._putExclusions(false);
+    if (!d) return;
+    this._setMsg('tbExclusionsResult',
+      `Saved. Hidden: hosts ${d.hosts_hidden}, creds ${d.creds_hidden}, dpapi ${d.dpapi_hidden}; shown: hosts ${d.hosts_shown}, creds ${d.creds_shown}, dpapi ${d.dpapi_shown}`, 'ok');
+    await this._loadExclusions();
+  },
+
   _setMsg(id, msg, cls) {
     const el = this._g(id);
     if (el) { el.textContent = msg; el.className = 'result-msg' + (cls ? ' ' + cls : ''); }

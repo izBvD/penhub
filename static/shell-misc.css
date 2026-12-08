@@ -13,7 +13,12 @@
   font-size:13px;pointer-events:none
 }
 .gsearch-wrap input::placeholder{color:var(--fg2);font-size:10px;letter-spacing:.5px}
-#protoRow.gsearch-active .gsearch-wrap input{
+.gsearch-wrap input{padding-left:64px}
+.gs-label{position:absolute;left:22px;top:50%;transform:translateY(-50%);
+  color:var(--fg0);font-size:10px;font-weight:600;letter-spacing:.5px;
+  text-transform:uppercase;pointer-events:none;white-space:nowrap}
+.gsearch-wrap input:not(:placeholder-shown) + .gs-label{display:none}
+#protoBar.gsearch-active .gsearch-wrap input{
   border-color:var(--a3);background:rgba(240,136,62,.05);opacity:1
 }
 

@@ -286,7 +286,6 @@ function renderHiddenHosts(rows) {
 
 function renderCreds(rows) {
   if (!rows.length) { empty('No credentials found'); return; }
-  if (acredMode && acredSub === 'local') return _renderLocalAdminCreds(rows);
   if (acredMode)         return _renderAcredCreds(rows);
   if (proto === 'VNC')   return _renderVncCreds(rows);
   if (proto === 'WMI')   return _renderWmiCreds(rows);
@@ -341,35 +340,6 @@ function _renderAcredCreds(rows) {
       <td class="copyable" onclick="copyField(this)"><b>${esc(r.username)}</b></td>
       <td class="copyable" onclick="copyField(this)">${esc(dispPw)}</td>
       ${_copyTd(r, domain, dispPw, dispCtype)}
-    </tr>`;
-  }
-  h += '</tbody></table>';
-  document.getElementById('tableWrap').innerHTML = h;
-}
-
-// LOCAL ADMIN: IP (machine) | Machine (cred_domain) | Login | Password
-// Data comes from get_results() — each row is one (credential, host) auth_relation.
-// Dedup by ip+username+password to collapse repeated auth_relations on the same host.
-function _renderLocalAdminCreds(rows) {
-  if (!rows.length) { empty('No local admin credentials'); return; }
-  const seen = new Set();
-  const deduped = [];
-  for (const r of rows) {
-    const k = `${r.ip||''}|${(r.username||'').toLowerCase()}|${r.password||''}`;
-    if (!seen.has(k)) { seen.add(k); deduped.push(r); }
-  }
-  const hdr = [['',''],['IP','ip'],['Machine','cred_domain'],['Login','username'],['Password','password'],['','']];
-  let h = '<table><thead><tr>' + hdr.map(([l,k])=>_thSort(l,k)).join('') + '</tr></thead><tbody>';
-  for (const r of deduped) {
-    const dispPw=_dispPass(r); const dispCtype=_dispCredtype(r);
-    const machine = r.cred_domain || '';
-    h += `<tr class="row-acred">
-      ${_skullTd(r, machine)}
-      ${_ipTd(r.ip || '')}
-      <td class="copyable" onclick="copyField(this)">${esc(machine)}</td>
-      <td class="copyable" onclick="copyField(this)"><b>${esc(r.username)}</b></td>
-      <td class="copyable" onclick="copyField(this)">${esc(dispPw)}</td>
-      ${_copyTd(r, machine, dispPw, dispCtype)}
     </tr>`;
   }
   h += '</tbody></table>';

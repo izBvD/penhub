@@ -8,9 +8,10 @@ import collector.hashkiller_db as hk_db
 from fastapi import APIRouter, BackgroundTasks, Depends
 
 from collector.core.auth import verify_token
-from collector.core.models import AdminCredBody, LocalAdminCredBody
+from collector.core.models import AdminCredBody
 from collector.db import db_cursor, get_or_create_workspace
 from collector.services import notification_service
+from collector.services.exclusions_service import apply_rules, load_rules
 from collector.services.sync_service import normalize_password
 
 router = APIRouter()
@@ -44,13 +45,6 @@ def sync_workspace(body: dict, background_tasks: BackgroundTasks):
                 "INSERT OR REPLACE INTO workspace_config(workspace_id,key,value) VALUES(?,?,?)",
                 (wid, "timeline_first_sync_op", operator or ""),
             )
-
-        # Snapshot max credential id before this sync so post-sync honeypot enrichment
-        # only auto-hides credentials that are genuinely NEW in this sync.
-        # Existing credentials (including individually restored ones) are never touched.
-        max_cred_id_before = cur.execute(
-            "SELECT COALESCE(MAX(id), 0) FROM credentials WHERE workspace_id=?", (wid,)
-        ).fetchone()[0]
 
         # Snapshot max auth_relation id before this sync so the pwn3d notification
         # emission fires only for hosts that gain their FIRST admin relation now.
@@ -158,8 +152,8 @@ def sync_workspace(body: dict, background_tasks: BackgroundTasks):
         # INSERT OR IGNORE means no UPDATE runs on conflict, so existing values
         # are preserved automatically. Do NOT move these columns into any DO UPDATE SET.
         # They are controlled exclusively via /api/credentials/set_admin_cred,
-        # /api/credentials/set_hidden, the domain_admin_list post-sync enrichment,
-        # and the honeypot auto-hide post-sync enrichment.
+        # /api/credentials/set_hidden, the domain_admin_list post-sync enrichment
+        # and exclusions apply_rules.
         # If you add a new user-managed column to credentials, follow the same pattern.
         cur.executemany("""
             INSERT OR IGNORE INTO credentials(
@@ -234,32 +228,14 @@ def sync_workspace(body: dict, background_tasks: BackgroundTasks):
                 updated_at = excluded.updated_at
         """, ar_rows)
 
-        # --- Honeypot auto-hide: new credentials from struck hosts ---
-        # GUARD: READ-ONLY access to hosts.honeypot here.
-        # honeypot is managed exclusively via:
-        #   POST /api/hosts/strike
-        #   POST /api/hosts/restore_strike
-        # Only credentials.hidden is written — hosts is the lookup source.
-        # Only NEW credentials (id > max_cred_id_before) are touched — existing rows,
-        # including individually restored ones, are intentionally preserved.
-        cur.execute("""
-            UPDATE credentials SET hidden=1, hidden_by_strike=1
-            WHERE workspace_id=? AND id > ? AND hidden=0
-              AND EXISTS (
-                SELECT 1 FROM auth_relations ar
-                JOIN hosts h ON h.id = ar.host_id
-                WHERE ar.credential_id = credentials.id
-                  AND ar.workspace_id  = credentials.workspace_id
-                  AND h.honeypot       = 1
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM auth_relations ar2
-                JOIN hosts h2 ON h2.id = ar2.host_id
-                WHERE ar2.credential_id = credentials.id
-                  AND ar2.workspace_id  = credentials.workspace_id
-                  AND h2.honeypot       = 0
-              )
-        """, (wid, max_cred_id_before))
+        # --- Exclusions (1st pass): hide hosts/creds on excluded addresses ---
+        # Runs BEFORE emit_pwn3d: hidden hosts/creds must not surface in
+        # notifications. DPAPI rows are not inserted yet — the 2nd pass below
+        # picks them up. apply_rules is the single source of hiding: it also
+        # covers new creds/dpapi rows on excluded hosts. GUARD: empty rules
+        # without previous ones are a no-op inside apply_rules.
+        rules = load_rules(cur, wid)
+        apply_rules(cur, wid, rules)
 
         # --- Notifications: pwn3d (hosts that gained their first admin relation) ---
         notification_service.emit_pwn3d(cur, wid, max_ar_before, now)
@@ -277,6 +253,13 @@ def sync_workspace(body: dict, background_tasks: BackgroundTasks):
              d.get("username"), d.get("password"), d.get("url"), operator, now)
             for d in data.get("dpapi_secrets", [])
         ])
+
+        # --- Exclusions (2nd pass): pick up dpapi_secrets inserted just above ---
+        # Idempotent (apply_rules): hosts/creds are already materialized by the
+        # 1st pass; apply_rules also hides/shows them together with the new
+        # dpapi rows.
+        # GUARD: same as above — empty rules are a no-op inside apply_rules.
+        apply_rules(cur, wid, rules)
 
         # --- Shares ---
         def _share_tuples():
@@ -425,26 +408,5 @@ def set_admin_cred(body: AdminCredBody):
             "WHERE workspace_id=? AND LOWER(username)=LOWER(?)"
             " AND LOWER(COALESCE(domain,''))=LOWER(COALESCE(?,  ''))",
             (body.admin_cred, locked, body.workspace_id, body.username, body.domain),
-        )
-    return {"ok": True}
-
-
-@router.post("/api/credentials/set_local_admin_cred", dependencies=[Depends(verify_token)])
-def set_local_admin_cred(body: LocalAdminCredBody):
-    # Match by username+password — domain is the machine name, irrelevant for local admin identity.
-    # Silent skip: rows where domain appears ≥ 10 times in workspace (= real domain, not a machine).
-    # Subquery computes domain counts inline — no separate round-trip needed.
-    with db_cursor() as cur:
-        cur.execute(
-            "UPDATE credentials SET local_admin_cred=? "
-            "WHERE workspace_id=? AND LOWER(username)=LOWER(?) AND password=? "
-            "AND LOWER(COALESCE(domain,'')) IN ("
-            "  SELECT LOWER(COALESCE(domain,'')) FROM credentials"
-            "  WHERE workspace_id=?"
-            "  GROUP BY LOWER(COALESCE(domain,''))"
-            "  HAVING COUNT(*) < 10"
-            ")",
-            (body.local_admin_cred, body.workspace_id, body.username, body.password,
-             body.workspace_id),
         )
     return {"ok": True}

@@ -181,6 +181,7 @@ let sortDir         = 'asc';
 let acredMode       = false;
 let acredSub        = 'creds';
 let manageMod       = false;
+let protoRowOpen     = true;   // protocol pill row shown/hidden via PROTOCOLS
 let _preManageProto = 'ALL';   // restore point when manage-mod is toggled off
 let page            = 1;
 let pageSize        = 100;

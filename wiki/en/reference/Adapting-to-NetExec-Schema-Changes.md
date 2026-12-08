@@ -57,7 +57,7 @@ The entire map falls back to "names = keys" — i.e. behaves exactly as before t
 At the start of each key table, `nxc_updater` checks the **required identifying columns** (ip / host / username / password / conf-check name, …) against what nxc returned. Example of a discrepancy:
 
 ```
-[schema] smb.users: missing column(s) password — update nxc_schema.json
+[schema] smb.users: missing column(s) ['password->password'] — update nxc_schema.json
 ```
 
 in `~/.nxc-collector.log`. This is **log only** — sync continues with available columns, so the service doesn't crash; edit the JSON when you see this in the log. Optional fields (vulnerability flags, banners) are intentionally **not** checked to avoid false positives on older nxc versions.

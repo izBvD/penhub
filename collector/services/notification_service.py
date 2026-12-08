@@ -37,6 +37,7 @@ def emit_pwn3d(cur, workspace_id, max_ar_before, now):
         SELECT h.id AS host_id, h.ip, h.hostname, h.domain
         FROM hosts h
         WHERE h.workspace_id = ?
+          AND h.hidden = 0
           AND EXISTS (
             SELECT 1 FROM auth_relations ar
             WHERE ar.host_id = h.id AND ar.workspace_id = h.workspace_id
@@ -61,7 +62,8 @@ def pending_domain_admins(cur, workspace_id):
 
     MUST be called BEFORE the watchlist `UPDATE credentials SET admin_cred=1` and
     mirror that UPDATE's WHERE exactly (admin_cred=0 AND admin_cred_locked=0 AND
-    watchlist match) plus "not already a known admin". GROUP BY collapses
+    visible: hidden=0, plus the watchlist match) plus "not
+    already a known admin". GROUP BY collapses
     hash+plaintext and case variants of one identity into a single event.
     """
     return cur.execute("""
@@ -70,6 +72,7 @@ def pending_domain_admins(cur, workspace_id):
         WHERE workspace_id = ?
           AND admin_cred = 0
           AND admin_cred_locked = 0
+          AND hidden = 0
           AND EXISTS (
             SELECT 1 FROM domain_admin_list dal
             WHERE dal.workspace_id = credentials.workspace_id
@@ -80,18 +83,37 @@ def pending_domain_admins(cur, workspace_id):
             WHERE c2.workspace_id = credentials.workspace_id
               AND LOWER(COALESCE(c2.domain,'')) = LOWER(COALESCE(credentials.domain,''))
               AND LOWER(c2.username) = LOWER(credentials.username)
-              AND c2.admin_cred = 1)
+              AND c2.admin_cred = 1
+              AND c2.hidden = 0)
         GROUP BY LOWER(COALESCE(domain,'')), LOWER(username)
     """, (workspace_id,)).fetchall()
 
 
 def emit_domain_admins(cur, workspace_id, identities, now):
-    """Write one domain_admin event per identity returned by pending_domain_admins()."""
+    """Write one domain_admin event per identity returned by pending_domain_admins().
+
+    An identity backed only by hidden credentials (hidden=1)
+    is skipped — same visibility as every other read. The retention trim runs only
+    when something was actually written: a skipped emit must never touch history.
+    """
+    written = 0
     for ident in identities:
         domain = ident["domain"] or ""
         username = ident["username"]
+        visible = cur.execute(
+            "SELECT 1 FROM credentials"
+            " WHERE workspace_id = ?"
+            "  AND LOWER(COALESCE(domain,'')) = LOWER(?)"
+            "  AND LOWER(username) = LOWER(?)"
+            "  AND hidden = 0"
+            " LIMIT 1",
+            (workspace_id, domain, username),
+        ).fetchone()
+        if not visible:
+            continue
         title = f"{domain}\\{username}" if domain else username
         _record(cur, workspace_id, "domain_admin", title, now,
                 ref_domain=domain, ref_username=username)
-    if identities:
+        written += 1
+    if written:
         _trim(cur, workspace_id)

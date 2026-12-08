@@ -72,9 +72,9 @@ When an operator pushes, `POST /api/sync` runs an ordered pipeline (outline):
 SyncPayload (JSON)
   → password normalization
   → UPSERT hosts / INSERT-OR-IGNORE credentials / UPSERT auth_relations
-  → DPAPI / shares / ssh_keys / conf_checks / directory_listings / vuln_findings
-  → emit "new PWN3D host" notifications
   → auto-hide honeypot (new credentials on honeypot hosts)
+  → emit "new PWN3D host" notifications
+  → DPAPI / shares / ssh_keys / conf_checks / directory_listings / vuln_findings
   → domain admin enrichment (flag watchlist accounts) + "new domain admin" notifications
   → background: substitute cracked plaintext from global hash database
 ```
@@ -87,8 +87,8 @@ The merge is **idempotent** (`INSERT OR IGNORE` / `UPSERT`), and WAL serializes 
 
 The SPA is plain files served from `static/`, loaded in a fixed order defined in `collector/frontend.py`:
 
-- **CSS**: design system tokens → DS core → `shell-*.css` (base, controls, table, sidebar, misc, login, projects) → module CSS.
-- **JS**: React UMD (used only for the login animation) → DS bundle → `auth-app.js` → `shell-core.js` → `shell-projects.js` → the `shell-nxc-*.js` family → module JS.
+- **CSS**: design system tokens → DS core → `shell-*.css` (base, controls, table, sidebar, misc, login, projects, notifications) → module CSS.
+- **JS**: React UMD (react + react-dom; used only for the login animation) → DS bundle → `auth-app.js` → `shell-core.js` → `shell-projects.js` → `sidebar-anim.js` → the `shell-nxc-*.js` family → `shell-notifications.js` → module JS.
 
 All NXC Collector functions are **global** (referenced by inline `onclick` handlers in server-rendered HTML). This is intentional, which is why load order is fixed.
 

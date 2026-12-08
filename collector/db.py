@@ -314,9 +314,7 @@ def init_db():
                 pass
 
         # Migration: STRIKE IP — honeypot flag on hosts (v2.9)
-        # API-only column: not synced from nxc_updater, not exported.
-        # GUARD: do NOT add to sync.py INSERT/UPDATE — managed exclusively via
-        #   POST /api/hosts/strike and POST /api/hosts/restore_strike.
+        # DEPRECATED: honeypot/hidden_by_strike — deprecated, не используются; hidden управляется EXCLUSIONS.
         try:
             cur.execute(
                 "ALTER TABLE hosts ADD COLUMN honeypot INTEGER NOT NULL DEFAULT 0"
@@ -325,12 +323,7 @@ def init_db():
             pass
 
         # Migration: hidden_by_strike flag on credentials (v2.10)
-        # Tracks whether a credential was hidden by strike (vs manually hidden).
-        # Enables restore_strike to use hidden_by_strike=1 filter instead of NOT EXISTS,
-        # fixing the bug where a credential stuck hidden after gaining a new auth_relation
-        # on a non-honeypot host between strike and restore.
-        # GUARD: set to 1 only by strike_host_ip and sync.py honeypot auto-hide.
-        #   set_hidden (manual) always resets it to 0.
+        # DEPRECATED: honeypot/hidden_by_strike — deprecated, не используются; hidden управляется EXCLUSIONS.
         try:
             cur.execute(
                 "ALTER TABLE credentials ADD COLUMN hidden_by_strike INTEGER NOT NULL DEFAULT 0"
@@ -416,7 +409,10 @@ def init_db():
         except sqlite3.OperationalError:
             pass
 
-        # Migration v3.2: local_admin_cred flag — manual marking of machine-local admin pairs.
+        # Migration v3.2: local_admin_cred flag — DEPRECATED. Manual marking of machine-local
+        # admin pairs was removed; runtime neither writes nor reads it as a feature. Column kept
+        # for schema compatibility; the ALTER TABLE ... ADD COLUMN below is idempotent
+        # (try/except) and applies the column to older databases.
         try:
             cur.execute(
                 "ALTER TABLE credentials ADD COLUMN local_admin_cred INTEGER NOT NULL DEFAULT 0"
@@ -523,6 +519,53 @@ def init_db():
             CREATE UNIQUE INDEX IF NOT EXISTS idx_timeline_canonical
                 ON timeline_nodes(workspace_id, kind) WHERE kind != 'custom';
         """)
+
+        # Migration B1: host exclusion rules (Stage B).
+        # Rules materialize into hosts.hidden; hidden_by_exclusion marks creds/dpapi
+        # hidden by a rule (vs manually).
+        # GUARD: managed exclusively via Toolbox EXCLUSIONS (B3/B6) and seeding below.
+        #   Sync writes nothing here.
+        cur.executescript("""
+            CREATE TABLE IF NOT EXISTS host_exclusions (
+                workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK(kind IN ('ip','cidr','hostname')),
+                value TEXT NOT NULL,            -- ip / cidr / lowercase hostname
+                ip_lo INTEGER,                  -- IPv4 int, для ip/cidr
+                ip_hi INTEGER,                  -- IPv4 int, для ip/cidr
+                created_at TEXT,
+                PRIMARY KEY (workspace_id, kind, value)
+            );
+        """)
+        # Migration F10: drop idx_host_exclusions_ws — a strict prefix of the PK
+        # (workspace_id, kind, value), so every workspace_id lookup uses the PK
+        # index. Fewer b-tree writes per rule insert + smaller DB (as v2.11 idx_auth_cred).
+        try:
+            cur.execute("DROP INDEX IF EXISTS idx_host_exclusions_ws")
+        except sqlite3.OperationalError:
+            pass
+        for stmt in [
+            "ALTER TABLE credentials ADD COLUMN hidden_by_exclusion INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE dpapi_secrets ADD COLUMN hidden_by_exclusion INTEGER NOT NULL DEFAULT 0",
+        ]:
+            try:
+                cur.execute(stmt)
+            except sqlite3.OperationalError:
+                pass
+        for stmt in [
+            "CREATE INDEX IF NOT EXISTS idx_creds_hidden_by_exclusion"
+            " ON credentials(workspace_id, hidden_by_exclusion)",
+            "CREATE INDEX IF NOT EXISTS idx_dpapi_hidden_by_exclusion"
+            " ON dpapi_secrets(workspace_id, hidden_by_exclusion)",
+        ]:
+            try:
+                cur.execute(stmt)
+            except sqlite3.OperationalError:
+                pass
+
+        # Migration B1: one-time seeding of legacy manually hidden hosts into
+        # exact-IP exclusion rules (idempotent, guarded by workspace_config flag).
+        from collector.services.exclusions_service import seed_legacy_exclusions
+        seed_legacy_exclusions(cur)
 
 
 def get_or_create_workspace(cur, name: str) -> int:

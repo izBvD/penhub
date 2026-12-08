@@ -57,7 +57,7 @@ SELECT * FROM <table>      →  dict(row)      →  value = _col(row, proto, tab
 Первой строкой каждой ключевой таблицы `nxc_updater` сверяет **обязательные идентификационные колонки** (ip / host / username / password / имя conf-check, …) с тем, что вернул nxc. Пример расхождения:
 
 ```
-[schema] smb.users: missing column(s) password — update nxc_schema.json
+[schema] smb.users: missing column(s) ['password->password'] — update nxc_schema.json
 ```
 
 в `~/.nxc-collector.log`. Это **только лог** — синхронизация продолжается по доступным колонкам, поэтому сервис не «падает»; правьте JSON, увидев ошибку в логе. Опциональные поля (флаги уязвимостей, баннеры) намеренно **не** проверяются, чтобы не было ложных срабатываний на старых версиях nxc.

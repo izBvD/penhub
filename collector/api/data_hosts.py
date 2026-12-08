@@ -5,7 +5,15 @@ from typing import Optional
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from collector.core.auth import verify_token
+from collector.core.visibility import hidden_ip_condition
 from collector.db import db_cursor
+from collector.services.exclusions_service import (
+    add_ip_rule,
+    apply_rules,
+    covering_rule,
+    load_rules,
+    remove_ip_rule,
+)
 
 router = APIRouter()
 
@@ -102,8 +110,8 @@ def get_shares(
     base_q = f"""
         FROM shares s
         LEFT JOIN hosts h ON s.host_id = h.id
-        LEFT JOIN credentials c ON s.credential_id = c.id
-        WHERE {where}
+        LEFT JOIN credentials c ON s.credential_id = c.id AND c.hidden = 0
+        WHERE {where} AND (h.hidden = 0 OR h.id IS NULL)
     """
     with db_cursor() as cur:
         total = cur.execute(f"SELECT COUNT(*) {base_q}", params).fetchone()[0]
@@ -136,7 +144,7 @@ def get_conf_checks(
     base_q = f"""
         FROM conf_checks_results cc
         LEFT JOIN hosts h ON cc.host_id = h.id
-        WHERE {where}
+        WHERE {where} AND (h.hidden = 0 OR h.id IS NULL)
     """
     with db_cursor() as cur:
         total = cur.execute(f"SELECT COUNT(*) {base_q}", params).fetchone()[0]
@@ -160,6 +168,7 @@ def get_directory_listings(
 ):
     conditions = ["workspace_id = ?"]
     params: list = [workspace_id]
+    conditions.append(hidden_ip_condition("directory_listings", "host_ip"))
     if proto:
         conditions.append("proto = ?")
         params.append(proto.upper())
@@ -190,6 +199,33 @@ def set_host_hidden(
     hidden:       int = Body(...),
 ):
     with db_cursor() as cur:
+        host = cur.execute(
+            "SELECT ip, hostname FROM hosts WHERE id=? AND workspace_id=?",
+            (host_id, workspace_id),
+        ).fetchone()
+        if not host:
+            raise HTTPException(status_code=404, detail="Host not found")
+        ip, hostname = host["ip"], host["hostname"]
+        if hidden:
+            add_ip_rule(cur, workspace_id, ip)
+            apply_rules(cur, workspace_id, load_rules(cur, workspace_id))
+        else:
+            if covering_rule(cur, workspace_id, ip, hostname):
+                raise HTTPException(
+                    status_code=409,
+                    detail="хост покрыт правилом исключения — измените список",
+                )
+            # Пересчёт до DELETE exact-правила: apply_rules берёт old_count из БД
+            # в момент вызова, и при удалении до вызова guard «пустой список без
+            # прежних правил» блокировал бы восстановление кредов/DPAPI
+            # единственного правила (hidden-leak). Правила после снятия — те же,
+            # что вернёт load_rules после DELETE.
+            rules = [
+                r for r in load_rules(cur, workspace_id)
+                if not (r.kind == "ip" and r.value == ip)
+            ]
+            apply_rules(cur, workspace_id, rules)
+            remove_ip_rule(cur, workspace_id, ip)
         cur.execute(
             "UPDATE hosts SET hidden=? WHERE id=? AND workspace_id=?",
             (hidden, host_id, workspace_id),
@@ -199,7 +235,9 @@ def set_host_hidden(
 
 @router.post("/api/hosts/strike", dependencies=[Depends(verify_token)])
 def strike_host_ip(workspace_id: int = Body(...), host_ip: str = Body(...)):
-    """Mark a host as honeypot and hide it + all credentials that authenticated on it."""
+    """Strike: добавить exact-IP правило исключения для хоста (единственный
+    источник скрытия). Хост и все его креды скрывает apply_rules
+    (hidden / hidden_by_exclusion)."""
     with db_cursor() as cur:
         host = cur.execute(
             "SELECT id FROM hosts WHERE workspace_id=? AND ip=?", (workspace_id, host_ip)
@@ -207,59 +245,46 @@ def strike_host_ip(workspace_id: int = Body(...), host_ip: str = Body(...)):
         if not host:
             raise HTTPException(status_code=404, detail="Host not found")
         host_id = host["id"]
+        # Гигиена легаси-флага: honeypot больше не источник hidden и не пишется.
         cur.execute(
-            "UPDATE hosts SET honeypot=1, hidden=1 WHERE id=? AND workspace_id=?",
+            "UPDATE hosts SET honeypot=0 WHERE id=? AND workspace_id=?",
             (host_id, workspace_id),
         )
-        cur.execute("""
-            UPDATE credentials SET hidden=1, hidden_by_strike=1
-            WHERE workspace_id=? AND hidden=0
-              AND EXISTS (
-                SELECT 1 FROM auth_relations ar
-                WHERE ar.credential_id = credentials.id
-                  AND ar.workspace_id  = credentials.workspace_id
-                  AND ar.host_id       = ?
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM auth_relations ar2
-                WHERE ar2.credential_id = credentials.id
-                  AND ar2.workspace_id  = credentials.workspace_id
-                  AND ar2.host_id      != ?
-              )
-        """, (workspace_id, host_id, host_id))
-        creds_hidden = cur.rowcount
-    return {"ok": True, "host_id": host_id, "creds_hidden": creds_hidden}
+        # Скрытый через manage хост попадает в GET /api/toolbox/exclusions;
+        # restore_strike снимает exact-правило и возвращает хост.
+        add_ip_rule(cur, workspace_id, host_ip)
+        counts = apply_rules(cur, workspace_id, load_rules(cur, workspace_id))
+    return {"ok": True, "host_id": host_id, "creds_hidden": counts["creds_hidden"]}
 
 
 @router.post("/api/hosts/restore_strike", dependencies=[Depends(verify_token)])
 def restore_strike_host_ip(workspace_id: int = Body(...), host_ip: str = Body(...)):
-    """Restore a struck host and all credentials that authenticated on it."""
+    """Restore_strike: снять exact-IP правило исключения. Показ хоста/кредов/DPAPI
+    делает apply_rules (без правила они видимы)."""
     with db_cursor() as cur:
         host = cur.execute(
-            "SELECT id FROM hosts WHERE workspace_id=? AND ip=?", (workspace_id, host_ip)
+            "SELECT id, hostname FROM hosts WHERE workspace_id=? AND ip=?",
+            (workspace_id, host_ip),
         ).fetchone()
         if not host:
             raise HTTPException(status_code=404, detail="Host not found")
+        if covering_rule(cur, workspace_id, host_ip, host["hostname"]):
+            raise HTTPException(
+                status_code=409,
+                detail="хост покрыт правилом исключения — измените список",
+            )
         host_id = host["id"]
+        # Пересчёт до DELETE exact-правила (см. set_host_hidden про guard):
+        # восстанавливает hidden_by_exclusion креды/DPAPI этого хоста.
+        rules = [
+            r for r in load_rules(cur, workspace_id)
+            if not (r.kind == "ip" and r.value == host_ip)
+        ]
+        counts = apply_rules(cur, workspace_id, rules)
+        remove_ip_rule(cur, workspace_id, host_ip)
+        # Гигиена легаси-флага: honeypot больше не источник hidden и не пишется.
         cur.execute(
-            "UPDATE hosts SET honeypot=0, hidden=0 WHERE id=? AND workspace_id=?",
+            "UPDATE hosts SET honeypot=0 WHERE id=? AND workspace_id=?",
             (host_id, workspace_id),
         )
-        # GUARD: restore only credentials hidden BY this strike (hidden_by_strike=1),
-        # not manually-hidden credentials that happen to auth on this host.
-        # hidden_by_strike is set to 1 exclusively by strike_host_ip and sync.py auto-hide;
-        # manual set_hidden always resets it to 0.
-        # The old NOT EXISTS filter was removed: it prevented restoring credentials that
-        # gained a new auth_relation on another host between strike and restore (Bug B fix).
-        cur.execute("""
-            UPDATE credentials SET hidden=0, hidden_by_strike=0
-            WHERE workspace_id=? AND hidden_by_strike=1
-              AND EXISTS (
-                SELECT 1 FROM auth_relations ar
-                WHERE ar.credential_id = credentials.id
-                  AND ar.workspace_id  = credentials.workspace_id
-                  AND ar.host_id       = ?
-              )
-        """, (workspace_id, host_id))
-        creds_restored = cur.rowcount
-    return {"ok": True, "host_id": host_id, "creds_restored": creds_restored}
+    return {"ok": True, "host_id": host_id, "creds_restored": counts["creds_shown"]}

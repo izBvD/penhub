@@ -13,6 +13,7 @@ from collector.api.data_hosts import get_conf_checks, get_hosts
 from collector.api.data_manage import get_custom_creds
 from collector.core.auth import verify_token
 from collector.core.constants import _GUEST_NAMES_SQL, _XLSX_MIME, VULN_COLUMNS
+from collector.core.visibility import hidden_custom_filter, hidden_dpapi_filter, masked_pillaged_ip
 from collector.core.workspace_utils import ws_safe
 from collector.db import db_cursor
 from collector.services.data_service import apply_brutforced, dedup_results, smart_dedup_creds
@@ -37,8 +38,7 @@ applied AS (
         CASE WHEN brutforced IS NOT NULL AND credtype = 'hash'
              THEN brutforced ELSE password END  AS password,
         CASE WHEN brutforced IS NOT NULL AND credtype = 'hash'
-             THEN 'plaintext' ELSE credtype END AS credtype,
-        local_admin_cred
+             THEN 'plaintext' ELSE credtype END AS credtype
     FROM credentials
     WHERE workspace_id = ?
       AND username != ''
@@ -61,7 +61,6 @@ ranked AS (
         a.username,
         CASE WHEN b.has_plain THEN b.plain_pass ELSE a.password END AS password,
         CASE WHEN b.has_plain THEN 'plaintext'  ELSE a.credtype  END AS credtype,
-        a.local_admin_cred,
         ROW_NUMBER() OVER (
             PARTITION BY LOWER(a.domain), LOWER(a.username)
             ORDER BY
@@ -73,7 +72,7 @@ ranked AS (
     FROM applied a
     JOIN best b ON LOWER(a.domain) = b.dk AND LOWER(a.username) = b.uk
 )
-SELECT proto, domain, username, password, credtype, local_admin_cred
+SELECT proto, domain, username, password, credtype
 FROM ranked
 WHERE rn = 1
 """
@@ -99,7 +98,7 @@ def export_xlsx(
     hk: bool = Query(False),
 ):
     if view == "shares":
-        conditions = ["s.workspace_id = ?"]
+        conditions = ["s.workspace_id = ?", "(h.hidden = 0 OR h.id IS NULL)"]
         params: list = [workspace_id]
         if search:
             conditions.append(
@@ -115,7 +114,7 @@ def export_xlsx(
                        s.name, s.remark, s.read, s.write, s.operator
                 FROM shares s
                 LEFT JOIN hosts h ON s.host_id = h.id
-                LEFT JOIN credentials c ON s.credential_id = c.id
+                LEFT JOIN credentials c ON s.credential_id = c.id AND c.hidden = 0
                 WHERE {where}
                 ORDER BY s.id DESC
                 LIMIT ?
@@ -182,29 +181,6 @@ def export_xlsx(
             "__dpapi__",
         ] for r in data["rows"]]
         buf = xlsx_buf(headers, rows, "DPAPI")
-
-    elif view == "local_admin":
-        data = get_results(
-            workspace_id=workspace_id, proto="SMB", relation="admin",
-            local_admin_cred=True, search=search, hide_guest=hide_guest,
-            page=1, limit=_EXPORT_LIMIT,
-        )
-        raw = [
-            {"proto": r["ip"] or "", "domain": r["cred_domain"] or "",
-             "username": r["username"], "password": r["password"],
-             "credtype": r["credtype"], "brutforced": r.get("brutforced")}
-            for r in data["rows"]
-        ]
-        if hk:
-            raw = apply_brutforced(raw)
-        seen: set = set()
-        deduped_la: list = []
-        for r in raw:
-            k = ((r["proto"] or "").lower(), (r["username"] or "").lower(), r["password"] or "")
-            if k not in seen:
-                seen.add(k)
-                deduped_la.append(r)
-        buf = cred_xlsx(deduped_la, headers=["IP", "Machine", "Login", "Password", "Is Hash?"])
 
     elif view == "creds":
         data = get_credentials(
@@ -291,7 +267,10 @@ def export_xlsx(
         buf = xlsx_buf(headers, rows, "CustomCreds")
 
     elif view == "search":
-        # GUARD: mirrors global_search in data.py — keep query logic in sync when search changes.
+        # GUARD: search SQL duplicated from global_search (data.py) — keep the shared
+        # blocks in sync when search changes. Covers 5 of its 6 blocks (auth_relations,
+        # dpapi_secrets, hosts, credentials, custom_credentials); the shares block is
+        # deliberately absent here — do not add a shares branch.
         sq = (q or "").strip()
         results: list = []
         if sq and len(sq) >= 2:
@@ -300,7 +279,7 @@ def export_xlsx(
                     SELECT ar.proto, 'auth' AS _type,
                            h.ip, h.hostname, h.domain AS host_domain, h.os, h.banner,
                            c.domain, c.username, c.password, c.brutforced, c.credtype,
-                           c.admin_cred, c.local_admin_cred,
+                           c.admin_cred,
                            ar.relation_type, ar.operator, NULL AS url
                     FROM auth_relations ar
                     JOIN hosts h ON ar.host_id = h.id
@@ -315,7 +294,7 @@ def export_xlsx(
                 """, (workspace_id, hide_guest, sq, sq, sq, sq, sq, sq, sq, _EXPORT_LIMIT)).fetchall()
                 results.extend(dict(r) for r in rows_q)
 
-                rows_q = cur.execute("""
+                rows_q = cur.execute(f"""
                     SELECT d.dpapi_type AS proto, 'dpapi' AS _type,
                            d.host_ip AS ip, NULL AS hostname, NULL AS host_domain,
                            NULL AS os, NULL AS banner,
@@ -324,6 +303,7 @@ def export_xlsx(
                            NULL AS relation_type, d.operator, d.url
                     FROM dpapi_secrets d
                     WHERE d.workspace_id = ? AND d.hidden = 0
+                      AND {hidden_dpapi_filter('d')}
                       AND (icontains(?,host_ip) OR icontains(?,username)
                            OR icontains(?,password) OR icontains(?,windows_user) OR icontains(?,url))
                     LIMIT ?
@@ -345,13 +325,13 @@ def export_xlsx(
 
                 rows_q = cur.execute(f"""
                     SELECT c.proto, 'cred' AS _type,
-                           c.pillaged_from_ip AS ip,
+                           {masked_pillaged_ip('c')} AS ip,
                            h.hostname, h.domain AS host_domain, h.os, NULL AS banner,
                            c.domain, c.username, c.password, c.brutforced, c.credtype,
-                           c.admin_cred, c.local_admin_cred,
+                           c.admin_cred,
                            NULL AS relation_type, c.operator, NULL AS url
                     FROM credentials c
-                    LEFT JOIN hosts h ON h.workspace_id = c.workspace_id AND h.ip = c.pillaged_from_ip
+                    LEFT JOIN hosts h ON h.workspace_id = c.workspace_id AND h.ip = c.pillaged_from_ip AND h.hidden = 0
                     WHERE c.workspace_id = ? AND c.hidden = 0
                       AND (NOT ? OR casefold(c.username) NOT IN {_GUEST_NAMES_SQL})
                       AND NOT EXISTS (
@@ -360,12 +340,12 @@ def export_xlsx(
                       )
                       AND (icontains(?,c.domain) OR icontains(?,c.username)
                            OR icontains(?,c.password) OR icontains(?,c.brutforced)
-                           OR icontains(?,c.pillaged_from_ip))
+                           OR icontains(?,{masked_pillaged_ip('c')}))
                     LIMIT ?
                 """, (workspace_id, hide_guest, sq, sq, sq, sq, sq, _EXPORT_LIMIT)).fetchall()
                 results.extend(dict(r) for r in rows_q)
 
-                rows_q = cur.execute("""
+                rows_q = cur.execute(f"""
                     SELECT proto, 'custom' AS _type,
                            ip, NULL AS hostname, NULL AS host_domain, NULL AS os, NULL AS banner,
                            domain, login AS username, password, NULL AS brutforced, credtype,
@@ -373,6 +353,7 @@ def export_xlsx(
                            source, comment
                     FROM custom_credentials
                     WHERE workspace_id = ?
+                      AND {hidden_custom_filter('custom_credentials')}
                       AND (icontains(?,login) OR icontains(?,password) OR icontains(?,ip)
                            OR icontains(?,domain) OR icontains(?,proto)
                            OR icontains(?,url) OR icontains(?,source) OR icontains(?,comment))
@@ -452,11 +433,12 @@ def export_allcred(workspace_id: int = Query(...)):
         # Password-only secrets with a URL (a site with a single password field, no login)
         # are valuable: the client must rotate them too. Additive vs the old login-only
         # filter — no previously-exported row is dropped.
-        dpapi_rows = [dict(r) for r in cur.execute("""
+        dpapi_rows = [dict(r) for r in cur.execute(f"""
             SELECT DISTINCT dpapi_type AS proto, host_ip, url,
                    username, password
             FROM dpapi_secrets
             WHERE workspace_id=? AND hidden = 0
+              AND {hidden_dpapi_filter('dpapi_secrets')}
               AND ( (username IS NOT NULL AND username != '')
                  OR (url      IS NOT NULL AND url      != '') )
         """, (workspace_id,)).fetchall()]
@@ -476,23 +458,17 @@ def export_allcred(workspace_id: int = Query(...)):
             workspace_id, total,
         )
 
-    # GUARD: local_admin_cred rows are separated AFTER dedup so each machine stays as its own row.
-    # Dedup key uses the real domain (machine name), not 'local admin' — see _ALLCRED_DEDUP_SQL.
-    local_admin_rows = sorted(
-        [r for r in processed if r.get("local_admin_cred") == 1],
-        key=lambda r: ((r.get("domain") or "").lower(), (r.get("username") or "").lower()),
-    )
     plain_rows = sorted(
-        [r for r in processed if r.get("credtype") == "plaintext" and not r.get("local_admin_cred")],
+        [r for r in processed if r.get("credtype") == "plaintext"],
         key=lambda r: (r.get("domain") or "").lower(),
     )
     hash_rows = sorted(
-        [r for r in processed if r.get("credtype") == "hash" and not r.get("local_admin_cred")],
+        [r for r in processed if r.get("credtype") == "hash"],
         key=lambda r: (r.get("domain") or "").lower(),
     )
     dpapi_rows = sorted(dpapi_rows, key=lambda r: (r.get("host_ip") or "").lower())
 
-    buf = allcred_xlsx(plain_rows, hash_rows, dpapi_rows, custom_rows, local_admin_rows)
+    buf = allcred_xlsx(plain_rows, hash_rows, dpapi_rows, custom_rows)
     return StreamingResponse(
         buf, media_type=_XLSX_MIME,
         headers={"Content-Disposition": f"attachment; filename={ws_safe(workspace_id)}_all_creds.xlsx"},
@@ -507,38 +483,12 @@ def export_creds(
     relations: Optional[str] = Query(None),
     credtype: Optional[str] = Query(None),
     admin_cred: Optional[bool] = Query(None),
-    local_admin_cred: Optional[bool] = Query(None),
     search: Optional[str] = Query(None),
     hide_guest: bool = Query(True),
     view: str = Query("results"),
     hk: bool = Query(False),
 ):
-    if view == "local_admin":
-        # Same source as the UI LOCAL ADMIN tab: get_results with admin relation + SMB + local_admin_cred.
-        # GUARD: proto forced to SMB and relation to admin — local admin only applies to SMB PWN3D rows.
-        data = get_results(
-            workspace_id=workspace_id, proto="SMB", relation="admin",
-            local_admin_cred=True, search=search, hide_guest=hide_guest,
-            page=1, limit=_EXPORT_LIMIT,
-        )
-        raw = [
-            {"proto": r["ip"] or "", "domain": r["cred_domain"] or "",
-             "username": r["username"], "password": r["password"],
-             "credtype": r["credtype"], "brutforced": r.get("brutforced")}
-            for r in data["rows"]
-        ]
-        if hk:
-            raw = apply_brutforced(raw)
-        # Dedup by ip+username+password — mirrors _renderLocalAdminCreds() dedup in the UI
-        seen: set = set()
-        deduped_la = []
-        for r in raw:
-            k = ((r["proto"] or "").lower(), (r["username"] or "").lower(), r["password"] or "")
-            if k not in seen:
-                seen.add(k)
-                deduped_la.append(r)
-        buf = cred_xlsx(deduped_la, headers=["IP", "Machine", "Login", "Password", "Is Hash?"])
-    elif view == "dpapi":
+    if view == "dpapi":
         data = get_dpapi(workspace_id=workspace_id, search=search, page=1, limit=_EXPORT_LIMIT)
         rows = [
             {"proto": r["dpapi_type"] or "DPAPI",
@@ -553,7 +503,6 @@ def export_creds(
             workspace_id=workspace_id, proto=proto, credtype=credtype,
             search=search, hide_guest=hide_guest, page=1, limit=_EXPORT_LIMIT,
             admin_cred=True if admin_cred is True else None,
-            local_admin_cred=True if local_admin_cred is True else None,
         )
         rows_raw = [
             {"proto": r["proto"], "domain": r["domain"],

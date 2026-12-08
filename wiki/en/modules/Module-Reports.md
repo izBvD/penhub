@@ -24,7 +24,7 @@ For points that carry an account, the secret is appended to the label: the plain
 Any point can be **edited** (by clicking): set your own time, label, and data — for honeypots, false positives, or manual marking. An edited point can be reverted to its auto value. Points not reached yet are shown as a grey **Not reached** list below the route.
 
 - **+ ADD NODE** — add your own node (e.g. "got VPN access").
-- **↓ DOWNLOAD TIMELINE** (button in the EXPORTS block) — the timeline as a TXT report: points with times, the intervals between them, and the total time.
+- **↓ DOWNLOAD TIMELINE** (button in the EXPORTS block) — the timeline as a TXT report: points, the intervals between them, and the total time (absolute per-point timestamps are intentionally not included).
 
 ![](../../images/reports-timeline2.png)
 

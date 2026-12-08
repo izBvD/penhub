@@ -33,15 +33,14 @@ def _ins(workspace_id, proto, domain, username, password,
 
 
 def _parse(content: bytes) -> dict:
-    """Parse allcred XLSX into {plain, admin, hash, dpapi, custom} section lists."""
+    """Parse allcred XLSX into {plain, hash, dpapi, custom} section lists."""
     wb = openpyxl.load_workbook(BytesIO(content))
     ws = wb["Credentials"]
-    sections: dict = {"plain": [], "admin": [], "hash": [], "dpapi": [], "custom": []}
+    sections: dict = {"plain": [], "hash": [], "dpapi": [], "custom": []}
     section = "plain"
     skip_next = False  # skip section header row after separator
     for row in list(ws.iter_rows(values_only=True))[1:]:  # skip first header
         label = row[0]
-        if label == "LOCAL ADMIN": section = "admin";  skip_next = True; continue
         if label == "HASHES":      section = "hash";   skip_next = True; continue
         if label == "DPAPI":       section = "dpapi";  skip_next = True; continue
         if label == "CUSTOM":      section = "custom"; skip_next = True; continue
@@ -52,8 +51,8 @@ def _parse(content: bytes) -> dict:
 
 
 def _creds(s: dict) -> list:
-    """All credential rows (plain + admin + hash sections)."""
-    return s["plain"] + s["admin"] + s["hash"]
+    """All credential rows (plain + hash sections)."""
+    return s["plain"] + s["hash"]
 
 
 def _find(rows: list, login: str, domain: str | None = None):
@@ -167,13 +166,3 @@ def test_allcred_guest_excluded(auth_client, ws):
     s = _get(auth_client, wid)
     assert _find(_creds(s), "Guest") is None
     assert _find(_creds(s), "GUEST") is None
-
-
-# ── Local admin ───────────────────────────────────────────────────────────────
-
-def test_allcred_local_admin_in_section(auth_client, ws):
-    _, wid = ws
-    _ins(wid, "SMB", "MACHINE1", "administrator", "AdminPass", local_admin_cred=1)
-    s = _get(auth_client, wid)
-    assert _find(s["admin"], "administrator", "MACHINE1") is not None
-    assert _find(s["plain"], "administrator", "MACHINE1") is None

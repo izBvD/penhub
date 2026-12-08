@@ -1,6 +1,6 @@
 # Справочник по функционалу VULNS
 
-**⚡ VULNS** в NXC Collector отображает уязвимости хостов, которые детектируют модули `collector_dc` / `collector_hosts` NetExec, плюс некоторые флаги из SMB. Рекомендации по устранению выявленных уязвимостей — на странице **[Описание уязвимостей и их устранение](Описание%20уязвимостей%20и%20их%20устранение.md)** (могут прилагаться к отчёту пентеста).
+**⚡ VULNS** в NXC Collector отображает уязвимости хостов, которые детектируют модули `collector_dc` / `collector_hosts` / `collector_enum_cve` NetExec, плюс некоторые флаги из SMB. Рекомендации по устранению выявленных уязвимостей — на странице **[Описание уязвимостей и их устранение](Описание%20уязвимостей%20и%20их%20устранение.md)** (могут прилагаться к отчёту пентеста).
 
 ---
 
@@ -16,8 +16,8 @@
 
 | Группа | Проверки |
 |---|---|
-| **REMOTE** | SMBv1, Signing OFF, Spooler, MS17-010, SMBGhost, PrintNightmare, WebDAV, noPac, Zerologon |
-| **COERCE** | PetitPotam, PrinterBug, DFSCoerce, ShadowCoerce |
+| **REMOTE** | SMBv1, Signing OFF, Spooler, MS17-010, SMBGhost, PrintNightmare, WebDAV, noPac, Zerologon, CVE-2025-33073 NTLM Reflection, CVE-2025-58726 Ghost SPN, CVE-2025-54918 NTLM MIC Bypass, CVE-2025-53779 BadSuccessor, CVE-2024-49019 ESC15 / EKUwu, CVE-2026-54121 Certighost, CVE-2026-27912 ResetNightmare, CVE-2026-118737 Unsigned NTLM HTTP, KB5126646 LDAP Signing Bypass |
+| **COERCE** | PetitPotam, PrinterBug, DFSCoerce, ShadowCoerce, CVE-2026-102217 PetitPotam WebDAV Coerce |
 | **ADMIN-ONLY** (конфиг) | WDigest, NTLMv1, RunAsPPL, UAC |
 
 Кнопка **AND** комбинирует выбранные фильтры по логике И.
@@ -35,7 +35,7 @@
 ## Откуда берутся данные
 
 ```
-nxc collector_dc / collector_hosts  →  ~/.nxc/workspaces/<ws>/nxc-vulns.db (collector_vulns)
+nxc collector_dc / collector_hosts / collector_enum_cve  →  ~/.nxc/workspaces/<ws>/nxc-vulns.db (collector_vulns)
    → nxc_updater читает → POST /api/sync (vuln_findings)
    → сервер хранит tri-state, при конфликте – «vulnerable-wins»
    → представление VULNS рендерит матрицу по хостам

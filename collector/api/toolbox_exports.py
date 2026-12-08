@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from collector.core.auth import verify_token
 from collector.core.constants import _GUEST_NAMES_SQL
 from collector.core.secret_filter import is_clean_secret
+from collector.core.visibility import hidden_custom_filter, hidden_dpapi_filter
 from collector.core.workspace_utils import ws_safe
 from collector.db import db_cursor
 from collector.services.data_service import apply_brutforced
@@ -24,6 +25,15 @@ _GUEST_FILTER = (
 
 _HEX32    = re.compile(r'^[0-9a-fA-F]{32}$')
 _NT_EMPTY = "31d6cfe0d16ae931b73c59d7e0c089c0"
+
+# Canonical hidden-host filter (shared contract with data_manage.py):
+# a custom row is hidden when its non-empty ip matches a hidden host of the same workspace.
+_HIDDEN_CUSTOM_FILTER = hidden_custom_filter("custom_credentials")
+
+# Canonical hidden-host filter for DPAPI rows (shared contract with stats_service.py
+# and reused_password_service.py): a dpapi row is hidden when its host_ip matches
+# a hidden host of the same workspace.
+_HIDDEN_DPAPI_FILTER = hidden_dpapi_filter("dpapi_secrets")
 
 
 def _extract_nt(pw: str) -> "str | None":
@@ -55,15 +65,17 @@ def _not_pwnd_ip_content(cur, workspace_id: int) -> str:
             WHERE workspace_id=? AND relation_type='admin'
           )
     """, (workspace_id, workspace_id)).fetchall()
-    # Custom IPs: no auth_relations → always "not pwnd" unless the same IP appears in hosts with admin
+    # Custom IPs: no auth_relations → always "not pwnd" unless the same IP appears in hosts with admin.
+    # Only visible hosts count as admin (hidden hosts must not mark an IP as owned).
     admin_ips = {r[0] for r in cur.execute("""
         SELECT DISTINCT h.ip FROM auth_relations ar
         JOIN hosts h ON h.id = ar.host_id
-        WHERE ar.workspace_id=? AND ar.relation_type='admin'
+        WHERE ar.workspace_id=? AND ar.relation_type='admin' AND h.hidden = 0
     """, (workspace_id,)).fetchall()}
-    custom_ip_rows = cur.execute("""
+    custom_ip_rows = cur.execute(f"""
         SELECT DISTINCT ip FROM custom_credentials
         WHERE workspace_id=? AND ip IS NOT NULL AND ip != ''
+          AND {_HIDDEN_CUSTOM_FILTER}
     """, (workspace_id,)).fetchall()
 
     seen: set = set()
@@ -94,14 +106,16 @@ def toolbox_logins(workspace_id: int = Query(...)):
             SELECT username FROM credentials
             WHERE workspace_id = ? AND {_GUEST_FILTER}
         """, (workspace_id,)).fetchall()
-        dpapi_rows = cur.execute("""
+        dpapi_rows = cur.execute(f"""
             SELECT username FROM dpapi_secrets
             WHERE workspace_id = ?
               AND hidden = 0 AND username IS NOT NULL AND username != ''
+              AND {_HIDDEN_DPAPI_FILTER}
         """, (workspace_id,)).fetchall()
-        custom_rows = cur.execute("""
+        custom_rows = cur.execute(f"""
             SELECT login FROM custom_credentials
             WHERE workspace_id = ? AND login IS NOT NULL AND login != ''
+              AND {_HIDDEN_CUSTOM_FILTER}
         """, (workspace_id,)).fetchall()
 
     seen: set = set()
@@ -133,14 +147,16 @@ def toolbox_passwords(workspace_id: int = Query(...)):
         """, (workspace_id,)).fetchall()]
         # All DPAPI secrets regardless of dpapi_type (CREDENTIAL/CHROME/SYSTEM/…),
         # matching the DPAPI tab, ALL CREDS export and reused-passwords.
-        dpapi_rows = cur.execute("""
+        dpapi_rows = cur.execute(f"""
             SELECT password FROM dpapi_secrets
             WHERE workspace_id = ?
               AND hidden = 0 AND password IS NOT NULL AND password != ''
+              AND {_HIDDEN_DPAPI_FILTER}
         """, (workspace_id,)).fetchall()
-        custom_rows = [dict(r) for r in cur.execute("""
+        custom_rows = [dict(r) for r in cur.execute(f"""
             SELECT DISTINCT password, credtype, brutforced FROM custom_credentials
             WHERE workspace_id = ? AND password IS NOT NULL AND password != ''
+              AND {_HIDDEN_CUSTOM_FILTER}
         """, (workspace_id,)).fetchall()]
 
     cred_rows   = apply_brutforced(cred_rows)
@@ -196,10 +212,11 @@ def toolbox_hashes(workspace_id: int = Query(...)):
             WHERE workspace_id = ? AND credtype = 'hash' AND brutforced IS NULL
               AND {_GUEST_FILTER}
         """, (workspace_id,)).fetchall()
-        custom_hash_rows = cur.execute("""
+        custom_hash_rows = cur.execute(f"""
             SELECT DISTINCT password FROM custom_credentials
             WHERE workspace_id = ? AND credtype = 'hash'
               AND password IS NOT NULL AND password != ''
+              AND {_HIDDEN_CUSTOM_FILTER}
         """, (workspace_id,)).fetchall()
 
     hashes: list = []
@@ -229,9 +246,10 @@ def toolbox_ips(workspace_id: int = Query(...)):
             SELECT DISTINCT ip FROM hosts
             WHERE workspace_id = ? AND hidden = 0
         """, (workspace_id,)).fetchall()
-        custom_ip_rows = cur.execute("""
+        custom_ip_rows = cur.execute(f"""
             SELECT DISTINCT ip FROM custom_credentials
             WHERE workspace_id = ? AND ip IS NOT NULL AND ip != ''
+              AND {_HIDDEN_CUSTOM_FILTER}
         """, (workspace_id,)).fetchall()
 
     seen: set = set()
@@ -280,17 +298,19 @@ def toolbox_spray_archive(workspace_id: int = Query(...)):
             WHERE workspace_id = ? AND {_GUEST_FILTER}
             ORDER BY username COLLATE NOCASE, password
         """, (workspace_id,)).fetchall()]
-        dpapi_rows = cur.execute("""
+        dpapi_rows = cur.execute(f"""
             SELECT username, password FROM dpapi_secrets
             WHERE workspace_id = ?
               AND hidden = 0 AND username IS NOT NULL AND username != ''
               AND password IS NOT NULL AND password != ''
+              AND {_HIDDEN_DPAPI_FILTER}
         """, (workspace_id,)).fetchall()
         not_pwnd_content = _not_pwnd_ip_content(cur, workspace_id)
-        custom_rows_db = [dict(r) for r in cur.execute("""
+        custom_rows_db = [dict(r) for r in cur.execute(f"""
             SELECT DISTINCT login AS username, password, credtype, brutforced FROM custom_credentials
             WHERE workspace_id = ? AND login IS NOT NULL AND login != ''
               AND password IS NOT NULL AND password != ''
+              AND {_HIDDEN_CUSTOM_FILTER}
         """, (workspace_id,)).fetchall()]
 
     rows           = apply_brutforced(rows)

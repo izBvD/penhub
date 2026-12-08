@@ -12,13 +12,22 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 import collector.core.auth as _auth
 from collector.core.auth import verify_token
 from collector.db import db_cursor
+from collector.services.exclusions_service import (
+    apply_rules,
+    load_rules,
+    parse_rules,
+    preview_rules,
+    rules_to_text,
+    save_rules,
+    unhide_ip_fully,
+)
 
 router = APIRouter()
 
@@ -377,6 +386,8 @@ class WsConfigBody(BaseModel):
     bh_enable: Optional[str] = None
 
 
+_WS_CONFIG_SERVICE_KEYS = {"exclusions_seeded"}
+
 _BH_DEFAULTS = {
     "bh_login":  "neo4j",
     "bh_pass":   "bloodhoundcommunityedition",
@@ -393,7 +404,8 @@ def toolbox_get_ws_config(ws_id: int):
             "SELECT key, value FROM workspace_config WHERE workspace_id = ?", (ws_id,)
         ).fetchall()
     cfg = dict(_BH_DEFAULTS)
-    cfg.update({r[0]: r[1] for r in rows})
+    cfg.update({r[0]: r[1] for r in rows
+                if r[0] not in _WS_CONFIG_SERVICE_KEYS and not r[0].startswith("exclusions_")})
     return cfg
 
 
@@ -408,3 +420,69 @@ def toolbox_put_ws_config(ws_id: int, body: WsConfigBody):
                 ON CONFLICT(workspace_id, key) DO UPDATE SET value = excluded.value
             """, (ws_id, key, value))
     return {"ok": True}
+
+
+# ── EXCLUSIONS: правила исключения хостов (B3) ───────────────────────────────
+
+_EXCLUSIONS_MAX_BYTES = 131072
+
+
+class ExclusionsBody(BaseModel):
+    text: str = ""
+    preview: bool = False
+
+
+def _exclusions_check_ws(cur, ws_id: int) -> None:
+    if not cur.execute("SELECT id FROM workspaces WHERE id=?", (ws_id,)).fetchone():
+        raise HTTPException(status_code=404, detail="Workspace not found")
+
+
+@router.get("/api/toolbox/exclusions/{ws_id}", dependencies=[Depends(verify_token)])
+def toolbox_get_exclusions(ws_id: int):
+    """Return exclusion rules as text plus rule count."""
+    with db_cursor() as cur:
+        _exclusions_check_ws(cur, ws_id)
+        rules = load_rules(cur, ws_id)
+    return {"text": rules_to_text(rules), "count": len(rules)}
+
+
+@router.put("/api/toolbox/exclusions/{ws_id}", dependencies=[Depends(verify_token)])
+def toolbox_put_exclusions(ws_id: int, body: ExclusionsBody):
+    """Preview or apply+save exclusion rules.
+
+    preview=True -> counters only (DB unchanged); otherwise apply_rules then
+    save_rules in one transaction. Invalid lines -> 422, DB unchanged.
+    """
+    with db_cursor() as cur:
+        _exclusions_check_ws(cur, ws_id)
+
+    if len(body.text.encode("utf-8")) > _EXCLUSIONS_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Exclusion list too large — max 128 KB")
+
+    rules, errors = parse_rules(body.text)
+    if errors:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "errors": [
+                    {"line": e.line_no, "text": e.text, "reason": e.reason}
+                    for e in errors
+                ]
+            },
+        )
+
+    with db_cursor() as cur:
+        if body.preview:
+            counts = preview_rules(cur, ws_id, rules)
+        else:
+            # Удалённые exact-IP правила = полный показ хоста. До apply_rules:
+            # правило ещё в БД -> old_match=True, new_match=False, target=0.
+            # unhide_ip_fully снимает honeypot (deprecated-гигиена); hidden и
+            # креды приводит apply_rules по оставшимся правилам.
+            old_rules = load_rules(cur, ws_id)
+            new_ip_values = {r.value for r in rules if r.kind == "ip"}
+            for ip in {r.value for r in old_rules if r.kind == "ip"} - new_ip_values:
+                unhide_ip_fully(cur, ws_id, ip)
+            counts = apply_rules(cur, ws_id, rules)
+            save_rules(cur, ws_id, rules)
+    return {"preview": bool(body.preview), **counts}

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query
 
 from collector.core.auth import verify_token
 from collector.core.constants import _GUEST_NAMES_SQL
+from collector.core.visibility import hidden_custom_filter, hidden_dpapi_filter, masked_pillaged_ip
 from collector.db import db_cursor
 
 router = APIRouter()
@@ -49,11 +50,18 @@ def _combined_query(hide_guest, search, sort):
                    username, password, 'plaintext', NULL, NULL, NULL,
                    NULL, operator, url, dpapi_type, windows_user, NULL
             FROM dpapi_secrets WHERE workspace_id=:ws AND hidden=0 {dpapi}
+              -- GUARD: rows tied to a hidden host are not disclosed at all.
+              AND {hidden_dpapi_filter('dpapi_secrets')}
             UNION ALL
-            SELECT 2, -c.id, 'samlsa', NULL, c.proto, c.pillaged_from_ip, h.hostname, c.domain, '', '',
+            SELECT 2, -c.id, 'samlsa', NULL, c.proto,
+                   -- GUARD: a hidden source host must not be disclosed through a
+                   -- visible credential — the row stays, only its host reference is
+                   -- masked (same contract as _MASKED_PILLAGED_IP_SQL in data.py).
+                   {masked_pillaged_ip('c')} AS ip,
+                   h.hostname, c.domain, '', '',
                    c.username, c.password, c.credtype, c.brutforced, c.admin_cred, NULL,
                    NULL, c.operator, '', NULL, NULL, NULL
-            FROM credentials c LEFT JOIN hosts h ON h.workspace_id=c.workspace_id AND h.ip=c.pillaged_from_ip
+            FROM credentials c LEFT JOIN hosts h ON h.workspace_id=c.workspace_id AND h.ip=c.pillaged_from_ip AND h.hidden=0
             WHERE c.workspace_id=:ws AND c.hidden=0 AND c.proto='SMB' {guest} {samlsa}
               AND (c.pillaged_from_ip IS NOT NULL OR NOT EXISTS (
                     SELECT 1 FROM auth_relations ar WHERE ar.workspace_id=c.workspace_id AND ar.credential_id=c.id))
@@ -62,6 +70,9 @@ def _combined_query(hide_guest, search, sort):
                    login, password, COALESCE(NULLIF(credtype,''),'plaintext'), brutforced, NULL, NULL,
                    NULL, NULL, url, NULL, NULL, NULL
             FROM custom_credentials WHERE workspace_id=:ws {custom}
+              -- GUARD: rows tied to a hidden host are not disclosed at all
+              -- (canonical contract as _HIDDEN_CUSTOM_FILTER in data_manage.py).
+              AND {hidden_custom_filter('custom_credentials')}
         )"""
 
 

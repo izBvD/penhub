@@ -29,7 +29,7 @@ dicgenerat.py   →  dictionary generator for cracking hashes with hashcat
 
 | Command                     | Action                                                                                                                                                                                                                                                                                                              |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--install`                 | Copies `nxc_updater`, `nxc_collector`, `nxce`, `dicgenerat` to `/usr/local/bin` (or `~/bin` if no write access) + `chmod +x`. Also copies NXC modules `collector_dc.py`, `collector_hosts.py` → `~/.nxc/modules/` (mkdir -p). Sets up cron `*/10` + `@reboot sleep 30` (for `nxc_updater` only). Re-running updates scripts and modules, preserves config. |
+| `--install`                 | Copies `nxc_updater`, `nxc_collector`, `nxce`, `dicgenerat` to `/usr/local/bin` (or `~/bin` if no write access) + `chmod +x`. Also copies NXC modules `collector_dc.py`, `collector_hosts.py`, `collector_enum_cve.py` → `~/.nxc/modules/` (mkdir -p). Sets up cron `*/10` + `@reboot sleep 30` (for `nxc_updater` only). Re-running updates scripts and modules, preserves config. |
 | `--install -rm`             | Removes binaries, NXC modules from `~/.nxc/modules/`, and cron entries. Config, log, and local DB are preserved.                                                                                                                                                                                                    |
 | `-ws` / `--workspace-setup` | Writes `~/.nxc-collector.conf`: `--server`, `--port`, `--operator`, `--pass`, `--workspace`. With `--workspace` also edits `~/.nxc/nxc.conf` and creates the nxc workspace.                                                                                                                                         |
 | `--bh-setup`                | Writes BloodHound settings to `~/.nxc/nxc.conf`: `--bh-ip/-login/-pass/-port/-enable`.                                                                                                                                                                                                                             |
@@ -61,7 +61,7 @@ Runs from cron. Each run: **resolve workspace → push → pull.**
 
 This configuration is primarily driven by the contents of the local databases.
 
-Plus `_read_collector_vulns` (separate `nxc-vulns.db` written by our nxc modules `collector_dc`/`collector_hosts`) → `vuln_findings`.
+Plus `_read_collector_vulns` (separate `nxc-vulns.db` written by our nxc modules `collector_dc`/`collector_hosts`/`collector_enum_cve`) → `vuln_findings`.
 
 **Password normalization** exactly mirrors server-side logic (LM:NT → NT; empty password hash → `<empty_password>`). For the schema safety mapping applied here — see **[Adapting to NetExec Schema Changes](Adapting-to-NetExec-Schema-Changes.md)**.
 

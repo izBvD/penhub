@@ -96,10 +96,11 @@ def xlsx_buf(headers: list, rows: list, sheet_name: str = "Data",
     return buf
 
 
-def local_admins_xlsx(admins: list, reused: list, headers: list) -> BytesIO:
-    """Two-section single-sheet XLSX: LOCAL ADMINS, then REUSED LOCAL CREDENTIALS below.
+def local_admins_xlsx(admins: list, reused: list, headers: list, all_local: list) -> BytesIO:
+    """Three-section single-sheet XLSX: LOCAL ADMINS, then REUSED LOCAL CREDENTIALS,
+    then ALL LOCAL CREDENTIALS (superset of the two above, incl. single-machine locals).
 
-    Both sections share the same columns. Each data row may carry a trailing
+    All sections share the same columns. Each data row may carry a trailing
     '__hash__'/None tag for fill color (stripped before writing).
     """
     import openpyxl
@@ -143,6 +144,8 @@ def local_admins_xlsx(admins: list, reused: list, headers: list) -> BytesIO:
     _section("LOCAL ADMINS", admins)
     ws.append([])
     _section("REUSED LOCAL CREDENTIALS", reused)
+    ws.append([])
+    _section("ALL LOCAL CREDENTIALS", all_local or [])
 
     for col in ws.columns:
         max_len = max((len(str(c.value or "")) for c in col), default=0)
@@ -155,19 +158,13 @@ def local_admins_xlsx(admins: list, reused: list, headers: list) -> BytesIO:
 
 
 def allcred_xlsx(plain_rows: list, hash_rows: list, dpapi_rows: list,
-                 custom_rows: list | None = None,
-                 local_admin_rows: list | None = None) -> BytesIO:
+                 custom_rows: list | None = None) -> BytesIO:
     """
     Sectioned ALL CRED workbook:
       1. Plaintext credentials  — sorted by domain
-      2. LOCAL ADMIN credentials — per-machine, sorted by machine then login (separator + headers)
-      3. Hash credentials       — sorted by domain  (separator + repeated headers)
-      4. DPAPI credentials      — sorted by host    (separator + repeated headers)
-      5. Custom credentials     — sorted by proto   (separator + repeated headers)
-
-    local_admin_rows: deduped AFTER regular dedup so each machine keeps its own row.
-    Domain column shows real machine name (e.g. "DESKTOP-ABC123"), not "local admin".
-    The section separator "LOCAL ADMIN" provides the visual label.
+      2. Hash credentials       — sorted by domain  (separator + repeated headers)
+      3. DPAPI credentials      — sorted by host    (separator + repeated headers)
+      4. Custom credentials     — sorted by proto   (separator + repeated headers)
     """
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment
@@ -178,7 +175,6 @@ def allcred_xlsx(plain_rows: list, hash_rows: list, dpapi_rows: list,
     HASH_FILL        = PatternFill("solid", fgColor="FFF2CC")
     DPAPI_FILL       = PatternFill("solid", fgColor="E2D9F3")
     CUSTOM_FILL      = PatternFill("solid", fgColor="FFF3E0")
-    LOCAL_ADMIN_FILL = PatternFill("solid", fgColor="DCE6F1")  # light blue
     SEP_FILL         = PatternFill("solid", fgColor="404040")
     SEP_FONT         = Font(bold=True, color="FFFFFF")
     N_COLS           = 8  # widest section (custom) = 8 cols
@@ -217,17 +213,7 @@ def allcred_xlsx(plain_rows: list, hash_rows: list, dpapi_rows: list,
     for r in plain_rows:
         _data_row([r.get("proto"), r.get("domain"), r.get("username"), r.get("password")])
 
-    # ── Section 2: Local Admin ───────────────────────────────────────────────
-    # Rows deduped with real machine names as domain — each machine appears separately.
-    if local_admin_rows:
-        _separator("LOCAL ADMIN")
-        _header(["Service", "Machine", "Login", "Password", "Type"])
-        for r in local_admin_rows:
-            _data_row([r.get("proto"), r.get("domain"), r.get("username"),
-                       r.get("password"), r.get("credtype")],
-                      fill=LOCAL_ADMIN_FILL)
-
-    # ── Section 3: Hashes ────────────────────────────────────────────────────
+    # ── Section 2: Hashes ────────────────────────────────────────────────────
     if hash_rows:
         _separator("HASHES")
         _header(["Service", "Domain", "Login", "Hash"])

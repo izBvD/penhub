@@ -1,6 +1,6 @@
 # Installation — Operator Client
 
-Every operator running NetExec installs four small scripts and two custom NXC modules on their working machine. The scripts push nxc data to your server and pull back the unified database (merged with other operators). Everything uses **stdlib Python + bash only** — no pip packages required on the operator side.
+Every operator running NetExec installs four small scripts and three custom NXC modules on their working machine. The scripts push nxc data to your server and pull back the unified database (merged with other operators). Everything uses **stdlib Python + bash only** — no pip packages required on the operator side.
 
 Four scripts:
 
@@ -11,16 +11,17 @@ Four scripts:
 | `nxce.py`              | Offline extractor ("PWN3D Extractor"). Reads the local merged database to build target lists and spray files. Does not contact the server. (see --help) |
 | `dicgenerat.py`        | Dictionary generator for cracking the project's uncracked hashes with hashcat. Pulls workspace creds from the server via the API and builds `<ws>_base.txt` + `<ws>_mutated.txt`. Installed like `nxce`. (see --help) |
 
-Two custom NXC modules (installed automatically to `~/.nxc/modules/` by `--install`):
+Three custom NXC modules (installed automatically to `~/.nxc/modules/` by `--install`):
 
 | Module               | What it checks                                                                                                                                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `collector_dc.py`    | DC-specific checks: **noPac** (CVE-2021-42278/42287) and **Zerologon** (CVE-2020-1472). Run with `nxc ... -M collector_dc` against DC targets.                                                                                                 |
 | `collector_hosts.py` | General host checks: **MS17-010/EternalBlue**, **SMBGhost**, **Coerce** (DFSCoerce/ShadowCoerce/PrinterBug/PetitPotam), **WebDAV**, **PrintNightmare**, **WDigest**, **NTLMv1**, **RunAsPPL**, **UAC**. Run with `nxc ... -M collector_hosts`. |
+| `collector_enum_cve.py` | OS-build/UBR CVE checks: **NTLM Reflection**, **Ghost SPN**, **MIC Bypass**, **BadSuccessor**, **ESC15**, **Certighost**, **ResetNightmare**, **PetitPotam WebDAV**, **Unsigned NTLM HTTP**, **LDAP Signing Bypass**. Run with `nxc ... -M collector_enum_cve`. |
 
 These modules are re-implementations of existing nxc modules. The problem with the stock modules is that they do **not** write results to nxcdb. To collect results in NXC Collector we rewrote these checks and added writing to `nxc-vulns.db`.
 
-Results from both modules are saved to `nxc-vulns.db` in a separate workspace and sent to the server on the next `nxc_updater` run — they appear in the **VULNS** view in NXC Collector.
+Results from all three modules are saved to `nxc-vulns.db` in a separate workspace and sent to the server on the next `nxc_updater` run — they appear in the **VULNS** view in NXC Collector.
 
 > All flags for all four scripts are in **[Operator Scripts Reference](../reference/Operator-Scripts-Reference.md)**.
 
@@ -39,17 +40,17 @@ Results from both modules are saved to `nxc-vulns.db` in a separate workspace an
 The server serves a ready-made package and a config string. Just copy and paste.
 
 1. Log in to PenHub in your browser, open the project, go to **Toolbox** → **Operator Environment Config** block.
-2. Click **↓ DOWNLOAD SCRIPTS** — downloads a ZIP with `nxc_collector`, `nxc_updater.py`, `nxce.py`, `dicgenerat.py`, `collector_dc.py`, `collector_hosts.py`.
+2. Click **↓ DOWNLOAD SCRIPTS** — downloads a ZIP with `nxc_collector`, `nxc_updater.py`, `nxce.py`, `dicgenerat.py`, `collector_dc.py`, `collector_hosts.py`, `collector_enum_cve.py`.
 3. Unzip on the operator's machine and install:
 
 ```bash
-unzip penhub-scripts.zip -d penhub-scripts
+unzip operator_scripts.zip -d penhub-scripts
 cd penhub-scripts
 chmod +x nxc_collector
 ./nxc_collector --install
 ```
 
-`--install` copies the four scripts to `/usr/local/bin` (or `~/bin` if no write access there), makes them executable, sets up cron (`*/10` + `@reboot`, for `nxc_updater` only), and **copies `collector_dc.py` and `collector_hosts.py` to `~/.nxc/modules/`** — NetExec will pick them up automatically. After that — **restart your terminal**.
+`--install` copies the four scripts to `/usr/local/bin` (or `~/bin` if no write access there), makes them executable, sets up cron (`*/10` + `@reboot`, for `nxc_updater` only), and **copies `collector_dc.py`, `collector_hosts.py` and `collector_enum_cve.py` to `~/.nxc/modules/`** — NetExec will pick them up automatically. After that — **restart your terminal**.
 
 ![](../../images/toolbox-block3-config.png)
 
@@ -81,7 +82,7 @@ nxc_collector --show-options
 
 ## Using the custom NXC modules
 
-After install the modules are in `~/.nxc/modules/`. Add `-M collector_hosts` or `-M collector_dc` to your nxc commands:
+After install the modules are in `~/.nxc/modules/`. Add `-M collector_hosts`, `-M collector_dc` or `-M collector_enum_cve` to your nxc commands:
 
 ```bash
 # Check all hosts for MS17-010, coerce, PrintNightmare, WDigest, etc.

@@ -12,6 +12,7 @@ function setProto(p) {
   } else if (!available.includes(sub)) {
     sub = available[0];
   }
+  protoRowOpen = (p !== 'CUSTOM');
   page = 1; syncProtoUI(); updateSubRow(); loadData();
 }
 
@@ -48,6 +49,7 @@ function setVulns() {
   } else {
     sub = 'vulns'; vulnFilter = 'all';
   }
+  protoRowOpen = (sub !== 'vulns');
   page = 1; syncProtoUI(); updateSubRow(); loadData();
 }
 
@@ -64,6 +66,7 @@ function setAcred() {
     // to reach loadAcredCreds(). CUSTOM is handled in loadAcredCreds() itself via _VIRTUAL_PROTOS.
     if (proto === 'HIDDEN' || proto === 'HIDDEN_HOSTS') proto = 'ALL';
   }
+  protoRowOpen = (!acredMode && proto !== 'CUSTOM');
   page = 1; syncProtoUI(); updateSubRow(); loadData();
 }
 
@@ -115,6 +118,7 @@ function resetFilters() {
   andMode = false; andVulns.clear();
   acredMode = false; acredSub = 'creds';
   manageMod = false; _preManageProto = 'ALL';
+  protoRowOpen = true;
   sortBy = 'username'; sortDir = 'asc';
   page = 1; syncProtoUI(); updateSubRow(); if (ws) loadData();
 }
@@ -236,12 +240,52 @@ function onSearch() {
   }, 280);
 }
 
+function toggleProtoRow() {
+  const virtual = (sub === 'vulns' || acredMode
+                   || proto === 'CUSTOM' || proto === 'HIDDEN' || proto === 'HIDDEN_HOSTS');
+  if (virtual) { exitVirtualToProtocol(); return; }
+  protoRowOpen = !protoRowOpen;
+  updateProtoVisibility();
+}
+
+// PROTOCOLS из CUSTOM / VULNS / ADM CREDS: выйти в обычный протокольный вид
+// (сбросить виртуальный режим и вулн/адм-фильтры), затем показать строку протоколов.
+function exitVirtualToProtocol() {
+  globalSearchMode = false; globalSearchQ = '';
+  const gsi = document.getElementById('globalSearchIn'); if (gsi) gsi.value = '';
+  acredMode = false; acredSub = 'creds';
+  andMode = false; andVulns.clear();
+  if (sub === 'vulns') { sub = 'admin'; vulnFilter = 'all'; }
+  if (proto === 'CUSTOM' || proto === 'HIDDEN' || proto === 'HIDDEN_HOSTS') proto = 'ALL';
+  const available = (typeof PROTO_SUBS !== 'undefined' && PROTO_SUBS[proto]) || [];
+  if (!available.length) sub = 'admin';
+  else if (!available.includes(sub)) sub = available[0];
+  protoRowOpen = true;
+  page = 1;
+  updateProtoVisibility();
+  if (typeof syncProtoUI === 'function') syncProtoUI();
+  if (typeof updateSubRow === 'function') updateSubRow();
+  if (typeof loadData === 'function') loadData();
+}
+
+function updateProtoVisibility() {
+  const show = protoRowOpen;
+  const row = document.getElementById('protoRow');
+  if (row) row.style.display = show ? '' : 'none';
+  const pb = document.getElementById('protocolsBtn');
+  if (pb) pb.classList.toggle('active', show);
+  const cb = document.getElementById('customBtn');
+  if (cb) cb.classList.toggle('active', proto === 'CUSTOM');
+}
+
 function syncProtoUI() {
   document.querySelectorAll('#protoRow .pill[data-proto]').forEach(b =>
     b.classList.toggle('active', b.dataset.proto === proto)
   );
-  document.getElementById('vulnsBtn').classList.toggle('active', sub === 'vulns');
-  document.getElementById('acredBtn').classList.toggle('active', acredMode);
+  const vb = document.getElementById('vulnsBtn');
+  if (vb) vb.classList.toggle('active', sub === 'vulns');
+  const ab = document.getElementById('acredBtn');
+  if (ab) ab.classList.toggle('active', acredMode);
   const mb = document.getElementById('manageBtn');
   if (mb) mb.classList.toggle('active', manageMod);
   const brand = document.querySelector('.brand');
@@ -254,14 +298,19 @@ function syncProtoUI() {
     if (bc) bc.classList.toggle('active', proto === 'HIDDEN');
     if (bh) bh.classList.toggle('active', proto === 'HIDDEN_HOSTS');
   }
+  updateProtoVisibility();
 }
 
 function updateSubRow() {
   renderSidebar();
+  updateProtoVisibility();
   const container = document.getElementById('subPills');
-  document.getElementById('vulnsBtn').classList.toggle('active', sub === 'vulns');
-  document.getElementById('acredBtn').classList.toggle('active', acredMode);
-  document.getElementById('protoRow').classList.toggle('gsearch-active', globalSearchMode);
+  const vb = document.getElementById('vulnsBtn');
+  if (vb) vb.classList.toggle('active', sub === 'vulns');
+  const ab = document.getElementById('acredBtn');
+  if (ab) ab.classList.toggle('active', acredMode);
+  const pbBar = document.getElementById('protoBar');
+  if (pbBar) pbBar.classList.toggle('gsearch-active', globalSearchMode);
 
   // HIDDEN / HIDDEN_HOSTS: no regular sub-pills
   if (proto === 'HIDDEN' || proto === 'HIDDEN_HOSTS') {
@@ -269,24 +318,24 @@ function updateSubRow() {
     return;
   }
 
-  // ACRED mode: CREDS + LOCAL ADMIN sub-pills
+  // ACRED mode: CREDS sub-pill
   if (acredMode) {
     document.getElementById('uniqBtn').style.display = 'none';
-    const isCreds = acredSub === 'creds';
     container.innerHTML =
-      `<button class="pill s-acred${isCreds ? ' active' : ''}" onclick="setAcredSub('creds')">CREDS</button>` +
-      `<button class="pill s-acred${!isCreds ? ' active' : ''}" onclick="setAcredSub('local')">LOCAL ADMIN</button>`;
+      `<button class="pill s-acred active" onclick="setAcredSub('creds')">CREDS</button>`;
     return;
   }
 
   // UNIQ only makes sense for auth_relations views
   const noUniqSubs = ['vulns','dpapi','sam','lsa','samlsa','creds','hosts','shares','dirs','conf_checks'];
   const showUniq = !noUniqSubs.includes(sub);
-  document.getElementById('uniqBtn').style.display = showUniq ? '' : 'none';
+  const uniqBtn = document.getElementById('uniqBtn');
+  if (uniqBtn) uniqBtn.style.display = showUniq ? '' : 'none';
 
   if (sub === 'vulns') {
     const andActive = andMode;
-    const andBtn = `<button class="and-btn-inline${andActive?' active':''}" onclick="toggleAnd()" title="AND: combine multiple vuln filters">AND</button>`;
+    const andBtn = `<span class="and-label">Combine filters:</span>`
+      + `<button class="and-toggle${andActive?' active':''}" onclick="toggleAnd()" title="AND: combine selected vuln filters — ON = AND (all), OFF = single">${andActive?'ON':'OFF'}</button>`;
     const pill = vf => {
       const isActive = andMode ? andVulns.has(vf.id) : (vulnFilter === vf.id);
       return `<button class="pill vf vf-${vf.id}${isActive?' active':''}" onclick="setVulnFilter('${vf.id}')">${vf.label}</button>`;
@@ -294,10 +343,11 @@ function updateSubRow() {
     // ALL + AND on the first row, then one labelled row per group (REMOTE / COERCE / ADMIN-ONLY).
     // Wrapped in a column container so each group starts on its own line (#subPills is a flex row).
     const allPill = VULN_FILTERS.find(vf => vf.id === 'all');
-    let html = `<div class="vf-row">${pill(allPill)}${andBtn}</div>`;
+    let html = `<div class="vf-row">${pill(allPill)}${andBtn}</div>`
+      + `<div class="vf-hint">OFF: one vuln filter at a time &middot; ON: host must match every selected filter (AND)</div>`;
     for (const g of VULN_GROUPS) {
       const groupPills = VULN_FILTERS.filter(vf => vf.group === g.id).map(pill).join('');
-      html += `<div class="vf-row"><span class="vf-group-label">${g.label}</span>${groupPills}</div>`;
+      html += `<div class="vf-group"><span class="vf-group-label">${g.label}</span><div class="vf-pills">${groupPills}</div></div>`;
     }
     container.innerHTML = `<div class="vf-groups">${html}</div>`;
     return;

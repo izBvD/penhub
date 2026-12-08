@@ -5,6 +5,8 @@ plaintext for plaintext creds and cracked hashes (via `brutforced`), the NT hash
 uncracked hashes. Reveals all logins/URLs that share one password. Read-only.
 """
 
+from collector.core.visibility import hidden_custom_filter, hidden_dpapi_filter
+
 EMPTY = "<empty_password>"
 _GUEST = {"guest", "гость", "defaultaccount", "wdagutilityaccount"}
 
@@ -60,7 +62,7 @@ def find_reused_passwords(cur, workspace_id, min_count=2):
     # credentials (LSA+SAM + all protocols) → accounts
     for r in cur.execute(
         "SELECT domain, username AS login, password, credtype, brutforced FROM credentials "
-        "WHERE workspace_id=? AND hidden=0 AND hidden_by_strike=0", (workspace_id,)).fetchall():
+        "WHERE workspace_id=? AND hidden=0", (workspace_id,)).fetchall():
         secret, typ = _effective(r["password"], r["credtype"], r["brutforced"])
         if not secret:
             continue
@@ -69,10 +71,13 @@ def find_reused_passwords(cur, workspace_id, min_count=2):
             continue
         _g(secret, typ)["accounts"].add(_acct(r["domain"], login))
 
-    # custom credentials (may have no login/domain) → accounts
+    # custom credentials (may have no login/domain) → accounts.
+    # Rows whose ip matches a hidden host stay out of the report (hidden-host leak guard).
     for r in cur.execute(
-        "SELECT domain, login, password, credtype, brutforced FROM custom_credentials "
-        "WHERE workspace_id=?", (workspace_id,)).fetchall():
+        "SELECT cc.domain, cc.login, cc.password, cc.credtype, cc.brutforced "
+        "FROM custom_credentials cc "
+        "WHERE cc.workspace_id=? "
+        f"AND {hidden_custom_filter('cc')}", (workspace_id,)).fetchall():
         secret, typ = _effective(r["password"], r["credtype"], r["brutforced"])
         if not secret:
             continue
@@ -81,10 +86,12 @@ def find_reused_passwords(cur, workspace_id, min_count=2):
             continue
         _g(secret, typ)["accounts"].add(_acct(r["domain"], login))
 
-    # DPAPI (plaintext) — joins the group whose secret == its password
+    # DPAPI (plaintext) — joins the group whose secret == its password.
+    # Rows whose host_ip matches a hidden host stay out (hidden-host leak guard).
     for r in cur.execute(
         "SELECT username AS login, url, password FROM dpapi_secrets "
-        "WHERE workspace_id=? AND hidden=0", (workspace_id,)).fetchall():
+        "WHERE workspace_id=? AND hidden=0 "
+        f"AND {hidden_dpapi_filter('dpapi_secrets')}", (workspace_id,)).fetchall():
         pw = r["password"]
         if _blank(pw):
             continue

@@ -19,6 +19,12 @@ from fastapi import APIRouter, Depends
 
 from collector.core.auth import verify_token
 from collector.core.constants import _GUEST_NAMES_SQL, VULN_COLUMNS
+from collector.core.visibility import (
+    hidden_custom_filter,
+    hidden_dpapi_filter,
+    hidden_ip_condition,
+    masked_pillaged_ip,
+)
 from collector.db import db_cursor
 from collector.services.count_cache import CountCache
 from collector.services.data_service import dedup_results
@@ -27,6 +33,13 @@ from collector.services.stats_service import count_workspace_creds
 router = APIRouter()
 
 _count_cache = CountCache()
+
+# GUARD: a hidden source host must not be disclosed through a visible credential
+# row — the row itself always stays, only its host reference (pillaged_from_ip)
+# is blanked. Same rule as _HIDDEN_CUSTOM_FILTER in data_manage.py: a non-empty ip
+# matching a hidden host of the SAME workspace is masked. Shared with export.py
+# (view=search, cred branch) to keep the mirrored queries in sync.
+_MASKED_PILLAGED_IP_SQL = masked_pillaged_ip("c")
 
 
 def _count_cached(cur, sql: str, params: list) -> int:
@@ -59,7 +72,10 @@ def get_stats(workspace_id: int):
             [workspace_id],
         )
         dpapi = _count_cached(
-            cur, "SELECT COUNT(*) FROM dpapi_secrets WHERE workspace_id=? AND hidden = 0",
+            cur,
+            "SELECT COUNT(*) FROM dpapi_secrets"
+            " WHERE workspace_id=? AND hidden = 0"
+            f" AND {hidden_dpapi_filter('dpapi_secrets')}",
             [workspace_id],
         )
         domains = _count_cached(
@@ -82,7 +98,6 @@ def get_results(
     relations: Optional[str] = None,
     credtype: Optional[str] = None,
     admin_cred: Optional[bool] = None,
-    local_admin_cred: Optional[bool] = None,
     search: Optional[str] = None,
     hide_guest: bool = True,
     page: int = 1,
@@ -110,8 +125,6 @@ def get_results(
         params.append(credtype)
     if admin_cred is True:
         conditions.append("c.admin_cred = 1")
-    if local_admin_cred is True:
-        conditions.append("c.local_admin_cred = 1")
     if hide_guest:
         conditions.append(
             f"c.username != '' AND casefold(c.username) NOT IN {_GUEST_NAMES_SQL}"
@@ -194,7 +207,6 @@ def get_credentials(
     search: Optional[str] = None,
     hide_guest: bool = True,
     admin_cred: Optional[bool] = None,
-    local_admin_cred: Optional[bool] = None,
     pillaged: Optional[bool] = None,
     samlsa: Optional[bool] = None,
     hidden: Optional[bool] = None,  # True = only hidden; default = only visible
@@ -218,8 +230,6 @@ def get_credentials(
         params.append(credtype)
     if admin_cred is True:
         conditions.append("c.admin_cred = 1")
-    if local_admin_cred is True:
-        conditions.append("c.local_admin_cred = 1")
     if pillaged is True:
         conditions.append("c.pillaged_from_ip IS NOT NULL")
     if samlsa is True:
@@ -245,9 +255,11 @@ def get_credentials(
         params += [search] * 7
 
     where = " AND ".join(conditions)
+    # GUARD: h.hidden = 0 in the LEFT JOIN ON — hidden source hosts produce NULL
+    # host fields (pillaged_from_hostname) instead of disclosing the host.
     from_q = """
         FROM credentials c
-        LEFT JOIN hosts h ON h.workspace_id = c.workspace_id AND h.ip = c.pillaged_from_ip
+        LEFT JOIN hosts h ON h.workspace_id = c.workspace_id AND h.ip = c.pillaged_from_ip AND h.hidden = 0
     """
     base_q = f"{from_q} WHERE {where}"
 
@@ -261,7 +273,8 @@ def get_credentials(
     select_sql = f"""
         SELECT
             c.proto, c.domain, c.username, c.password, c.credtype,
-            c.brutforced, c.admin_cred, c.local_admin_cred, c.pillaged_from_ip, c.pkey,
+            c.brutforced, c.admin_cred, c.local_admin_cred,
+            {_MASKED_PILLAGED_IP_SQL} AS pillaged_from_ip, c.pkey,
             h.hostname AS pillaged_from_hostname,
             c.id AS id, c.operator
         {from_q}
@@ -296,6 +309,8 @@ def get_dpapi(
     conditions = ["workspace_id = ?"]
     params: list = [workspace_id]
     conditions.append("hidden = 1" if hidden is True else "hidden = 0")
+    # GUARD: a secret pillaged from a hidden host must not be disclosed (F2).
+    conditions.append(hidden_dpapi_filter("dpapi_secrets"))
 
     if search:
         conditions.append(
@@ -378,12 +393,16 @@ def get_vulns(
             (workspace_id,),
         ).fetchall()
         finding_rows = cur.execute(
-            "SELECT ip, hostname, domain, vuln_name, is_vulnerable FROM vuln_findings"
-            " WHERE workspace_id=?",
+            "SELECT vf.ip, vf.hostname, vf.domain, vf.vuln_name, vf.is_vulnerable"
+            " FROM vuln_findings vf"
+            " WHERE vf.workspace_id=?"
+            f" AND {hidden_ip_condition('vf', 'ip')}",
             (workspace_id,),
         ).fetchall()
         override_rows = cur.execute(
-            "SELECT ip, vuln_name, is_vulnerable FROM vuln_overrides WHERE workspace_id=?",
+            "SELECT vo.ip, vo.vuln_name, vo.is_vulnerable FROM vuln_overrides vo"
+            " WHERE vo.workspace_id=?"
+            f" AND {hidden_ip_condition('vo', 'ip')}",
             (workspace_id,),
         ).fetchall()
 
@@ -498,7 +517,7 @@ def global_search(
         results.extend(dict(r) for r in rows)
 
         # dpapi_secrets
-        rows = cur.execute("""
+        rows = cur.execute(f"""
             SELECT d.dpapi_type AS proto, 'dpapi' AS _type,
                    d.host_ip AS ip, NULL AS hostname, NULL AS host_domain,
                    NULL AS os, NULL AS banner,
@@ -507,6 +526,7 @@ def global_search(
                    d.operator, d.url
             FROM dpapi_secrets d
             WHERE d.workspace_id = ? AND d.hidden = 0
+              AND {hidden_dpapi_filter('d')}
               AND (icontains(?,host_ip) OR icontains(?,username)
                    OR icontains(?,password) OR icontains(?,windows_user) OR icontains(?,url))
             LIMIT ?
@@ -528,16 +548,16 @@ def global_search(
 
         # credentials without auth_relations (LSA/SAM dumps, dcsync, enumerated accounts)
         # GUARD: first block only covers credentials WITH auth_relations — these are the rest
-        # GUARD: relation_type=NULL here → canLap=false → local_admin_cred never drives 💻, but included for skull state consistency
+        # GUARD: relation_type=NULL here — local_admin_cred never drives host relations, but the row is included for skull-state consistency
         rows = cur.execute(f"""
             SELECT c.proto, 'cred' AS _type,
-                   c.pillaged_from_ip AS ip,
+                   {_MASKED_PILLAGED_IP_SQL} AS ip,
                    h.hostname, h.domain AS host_domain, h.os, NULL AS banner,
                    c.domain, c.username, c.password, c.brutforced, c.credtype,
                    c.admin_cred, c.local_admin_cred,
                    NULL AS relation_type, c.operator, NULL AS url
             FROM credentials c
-            LEFT JOIN hosts h ON h.workspace_id = c.workspace_id AND h.ip = c.pillaged_from_ip
+            LEFT JOIN hosts h ON h.workspace_id = c.workspace_id AND h.ip = c.pillaged_from_ip AND h.hidden = 0
             WHERE c.workspace_id = ?
               AND c.hidden = 0
               AND (NOT ? OR casefold(c.username) NOT IN {_GUEST_NAMES_SQL})
@@ -547,13 +567,13 @@ def global_search(
               )
               AND (icontains(?,c.domain) OR icontains(?,c.username)
                    OR icontains(?,c.password) OR icontains(?,c.brutforced)
-                   OR icontains(?,c.pillaged_from_ip))
+                   OR icontains(?,{_MASKED_PILLAGED_IP_SQL}))
             LIMIT ?
         """, (workspace_id, hide_guest, q, q, q, q, q, _SEARCH_TABLE_LIMIT)).fetchall()
         results.extend(dict(r) for r in rows)
 
         # custom_credentials (Toolbox Block 1 manual import)
-        rows = cur.execute("""
+        rows = cur.execute(f"""
             SELECT proto, 'custom' AS _type,
                    ip, NULL AS hostname, NULL AS host_domain,
                    NULL AS os, NULL AS banner,
@@ -562,6 +582,7 @@ def global_search(
                    source, comment
             FROM custom_credentials
             WHERE workspace_id = ?
+              AND {hidden_custom_filter('custom_credentials')}
               AND (icontains(?,login) OR icontains(?,password) OR icontains(?,ip)
                    OR icontains(?,domain) OR icontains(?,proto)
                    OR icontains(?,url) OR icontains(?,source) OR icontains(?,comment))
@@ -579,8 +600,9 @@ def global_search(
                    s.operator, NULL AS url
             FROM shares s
             LEFT JOIN hosts h ON s.host_id = h.id
-            LEFT JOIN credentials c ON s.credential_id = c.id
+            LEFT JOIN credentials c ON s.credential_id = c.id AND c.hidden = 0
             WHERE s.workspace_id = ?
+              AND (h.hidden = 0 OR h.id IS NULL)
               AND (icontains(?,h.ip) OR icontains(?,c.username)
                    OR icontains(?,s.name) OR icontains(?,s.remark))
             LIMIT ?

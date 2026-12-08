@@ -66,13 +66,9 @@ function _qp() {
   if (proto === 'CUSTOM') { p.set('view', 'custom'); return p; }
 
   if (acredMode) {
-    if (acredSub === 'local') {
-      p.set('view', 'local_admin');
-    } else {
-      p.delete('proto'); // domain admin creds are protocol-agnostic
-      p.set('admin_cred', 'true');
-      p.set('view', 'creds');
-    }
+    p.delete('proto'); // domain admin creds are protocol-agnostic
+    p.set('admin_cred', 'true');
+    p.set('view', 'creds');
   } else {
     if (sub === 'admin' || sub === 'loggedin') p.set('relation', sub);
     if (sub === 'sam') p.set('credtype', 'hash');

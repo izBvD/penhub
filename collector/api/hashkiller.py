@@ -230,6 +230,7 @@ def hk_export_hashes(workspace_id: int):
             SELECT DISTINCT password FROM credentials
             WHERE workspace_id=? AND credtype='hash'
               AND brutforced IS NULL AND password != '<empty_password>'
+              AND hidden=0
         """, (workspace_id,)).fetchall()
 
     hashes: list = []

@@ -136,11 +136,12 @@ function onGlobalSearch() {
       globalSearchMode = true;
       srch = ''; document.getElementById('searchIn').value = '';
       proto = 'ALL'; sub = 'all'; acredMode = false;
+      protoRowOpen = true;
       syncProtoUI(); updateSubRow();
     } else {
       globalSearchMode = false;
       globalSearchQ = '';
-      if (!val) updateSubRow();
+      updateSubRow();
     }
     page = 1;
     if (ws) loadData();
@@ -320,22 +321,6 @@ async function loadConfChecks() {
 }
 
 async function loadAcredCreds() {
-  if (acredSub === 'local') {
-    // LOCAL ADMIN tab: use results endpoint (has ip + cred_domain per host).
-    // proto forced to SMB — local admin only applies to SMB admin relations.
-    const p = new URLSearchParams({workspace_id:ws.id, page:1, limit:_ALL_LIMIT, hide_guest:hideGuest});
-    p.set('local_admin_cred', 'true');
-    p.set('relation', 'admin');
-    p.set('proto', 'SMB');
-    if (srch) p.set('search', srch);
-    const r = await apiFetch('/api/results?' + p);
-    if (!r.ok) return;
-    const d = await r.json();
-    renderCreds(_sortPaginate(d.rows));
-    renderPager();
-    return;
-  }
-
   // CREDS tab: domain admin credentials (admin_cred=1) + pending ghost rows
   // Domain admin creds are protocol-agnostic — proto filter must not apply here.
   const p = new URLSearchParams({workspace_id:ws.id, page:1, limit:_ALL_LIMIT, hide_guest:hideGuest});

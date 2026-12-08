@@ -129,6 +129,10 @@ async function restoreHost(btn) {
       _flashManage(btn, 'restore');
       const row = btn.closest('tr');
       if (row) { _flashRow(row, 'restore'); setTimeout(() => { row.style.transition='opacity .25s'; row.style.opacity='0'; setTimeout(()=>row.remove(),260); }, 160); }
+    } else {
+      let msg = 'Error restoring host';
+      try { const d = await r.json(); if (d && d.detail) msg = String(d.detail); } catch(_) {}
+      alert(msg);
     }
   } catch(e) {}
 }
@@ -161,6 +165,10 @@ async function restoreIp(td) {
     if (r.ok) {
       _flashRow(td.closest('tr'), 'restore');
       setTimeout(() => loadData(), 320);
+    } else {
+      let msg = 'Error restoring host';
+      try { const d = await r.json(); if (d && d.detail) msg = String(d.detail); } catch(_) {}
+      alert(msg);
     }
   } catch(e) {}
 }
@@ -236,38 +244,6 @@ async function toggleAdminCred(btn) {
           if (row) {
             row.classList.toggle('row-acred', isMarked);
             if (!isMarked && acredMode && row) row.remove();
-            // Mutual exclusion: mute local-admin-btn on same row when domain admin is set
-            const lapBtn = row.querySelector('.local-admin-btn');
-            if (lapBtn) lapBtn.classList.toggle('lap-muted', isMarked);
-          }
-        }
-      });
-    }
-  } catch(e) {}
-}
-
-async function toggleLocalAdminCred(btn) {
-  const wsId    = parseInt(btn.dataset.ws);
-  const username = btn.dataset.user;
-  const password = btn.dataset.pass;
-  const newVal  = btn.classList.contains('marked') ? 0 : 1;
-  try {
-    const r = await apiFetch('/api/credentials/set_local_admin_cred', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({workspace_id: wsId, username, password, local_admin_cred: newVal})
-    });
-    if (r.ok) {
-      const isMarked = newVal === 1;
-      document.querySelectorAll('.local-admin-btn').forEach(b => {
-        if (b.dataset.user === username && b.dataset.pass === password && parseInt(b.dataset.ws) === wsId) {
-          b.classList.toggle('marked', isMarked);
-          const row = b.closest('tr');
-          if (row) {
-            if (!isMarked && acredMode && acredSub === 'local') row.remove();
-            // Mutual exclusion: mute skull-btn on same row when local admin is set
-            const skullBtn = row.querySelector('.skull-btn');
-            if (skullBtn) skullBtn.classList.toggle('skull-muted', isMarked);
           }
         }
       });

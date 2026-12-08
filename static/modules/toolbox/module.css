@@ -60,6 +60,13 @@
   padding:4px 10px;border-radius:var(--radius);font:inherit;outline:none;
   flex:1;min-width:160px;transition:border-color .15s;font-size:11px}
 .tb-input:focus{border-color:var(--a1)}
+.tb-textarea{
+  width:100%;box-sizing:border-box;min-height:130px;
+  background:var(--bg3);border:1px solid var(--border);color:var(--fg0);
+  padding:8px 10px;border-radius:var(--radius);font-family:monospace;
+  font-size:12px;line-height:1.5;outline:none;resize:vertical;
+}
+.tb-textarea:focus{border-color:var(--fg2)}
 .tb-input-sm{flex:none;width:70px;min-width:0}
 .tb-input.tb-input-fixed{flex:none;width:260px}
 .tb-select{background:var(--bg3);border:1px solid var(--border);color:var(--fg1);
@@ -110,6 +117,7 @@
 .tb-block-hdr.hdr-green {color:var(--a2);border-left-color:var(--a2);background:linear-gradient(160deg,rgba(255,255,255,.05) 0%,rgba(57,211,83,.10) 55%,rgba(57,211,83,.02) 100%)}
 .tb-block-hdr.hdr-cyan  {color:var(--a6);border-left-color:var(--a6);background:linear-gradient(160deg,rgba(255,255,255,.05) 0%,rgba(38,198,218,.10) 55%,rgba(38,198,218,.02) 100%)}
 .tb-block-hdr.hdr-orange{color:var(--a3);border-left-color:var(--a3);background:linear-gradient(160deg,rgba(255,255,255,.05) 0%,rgba(240,136,62,.10) 55%,rgba(240,136,62,.02) 100%)}
+.tb-block-hdr.hdr-purple{color:var(--a5);border-left-color:var(--a5);background:linear-gradient(160deg,rgba(255,255,255,.05) 0%,rgba(187,134,252,.10) 55%,rgba(187,134,252,.02) 100%)}
 
 /* ── OR divider — width matches tb-input-fixed so it sits between the inputs */
 .tb-or-sep{
@@ -128,6 +136,26 @@
 .how-to pre{color:var(--fg1);font:inherit;line-height:1.8;font-size:11px;
   background:var(--bg3);border-radius:var(--radius);padding:10px 12px;
   white-space:pre-wrap;word-break:break-word}
+
+/* ── HOW TO USE language switch (ENG / RUS) ──────────────────────────────── */
+.how-lang{display:flex;gap:6px;margin:0 0 8px}
+.how-lang-btn{
+  border:1px solid rgba(255,255,255,.18);color:var(--fg2);background:transparent;
+  padding:2px 10px;border-radius:var(--radius);font:inherit;font-size:10px;
+  font-weight:700;letter-spacing:1px;cursor:pointer;transition:all .15s
+}
+.how-lang-btn:hover{border-color:var(--fg2);color:var(--fg0)}
+.how-lang-btn.active{
+  border-color:rgba(240,136,62,.65);color:var(--a3);
+  background:linear-gradient(145deg,rgba(255,255,255,.04) 0%,rgba(240,136,62,.12) 50%,rgba(240,136,62,.02) 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10)
+}
+/* toolbox how-to bodies are NOT inside .how-to, so style their <pre> explicitly */
+.how-to-body pre{
+  color:var(--fg1);font:inherit;line-height:1.8;font-size:11px;
+  background:var(--bg3);border-radius:var(--radius);padding:10px 12px;
+  white-space:pre-wrap;word-break:break-word
+}
 
 /* ── Sidebar item color ───────────────────────────────────────────────────── */
 .sb-item.sb-tb.active,

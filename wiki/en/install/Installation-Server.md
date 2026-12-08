@@ -7,7 +7,7 @@ The PenHub server is a simple Python process. Deploy it on a machine accessible 
 ## Requirements
 
 - **Python 3.12+**.
-- Three Python packages: `fastapi`, `uvicorn`, `openpyxl`.
+- Four Python packages: `fastapi`, `uvicorn`, `openpyxl`, `python-multipart`.
 - A machine reachable by operators.
 - An open TCP port (default **322**).
 

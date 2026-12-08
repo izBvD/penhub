@@ -52,43 +52,22 @@ function _dispCredtype(r) {
   return (hkBrutedMode && r.brutforced) ? 'plaintext' : r.credtype;
 }
 
-// ── Common row action cells (skull + 2 copy buttons) ──────────────────────
+// ── Common row action cells (skull + 2 copy buttons) ──────────────────────────────────
 // Single source for all table renders — change here, applies everywhere.
-// Skull button: requires non-empty domain. Local admin button: only on SMB admin relation
-// rows with non-empty password. Both are mutually exclusive (muted via CSS when opposite is set).
+// Skull button: requires non-empty domain.
 function _skullTd(r, domain) {
   if (!(r.username || '').trim()) return '<td class="skull-col"></td>';
   const dom = domain !== undefined ? domain : (r.cred_domain || r.domain || '');
   const pw  = r.password || '';
-
-  const isAcred      = r.admin_cred == 1;
-  const isLocalAdmin = r.local_admin_cred == 1;
-
-  // Laptop button: only in PWN3D SMB rows (auth_relations with relation_type=admin)
-  const canLap = r.relation_type === 'admin'
-    && (r.proto || '').toUpperCase() === 'SMB'
-    && pw && pw !== '<empty_password>';
-
+  const isAcred = r.admin_cred == 1;
   const canSkull = !!dom.trim();
-
-  if (!canSkull && !canLap) return '<td class="skull-col"></td>';
-
-  const skullBtn = canSkull
-    ? `<button class="skull-btn${isAcred ? ' marked' : ''}${isLocalAdmin ? ' skull-muted' : ''}"
-        onclick="toggleAdminCred(this)"
-        data-ws="${ws.id}" data-domain="${escAttr(dom)}"
-        data-user="${escAttr(r.username)}" data-pass="${escAttr(pw)}"
-        title="Mark as domain admin">&#9760;</button>`
-    : '';
-
-  const lapBtn = canLap
-    ? `<button class="local-admin-btn${isLocalAdmin ? ' marked' : ''}${isAcred ? ' lap-muted' : ''}"
-        onclick="toggleLocalAdminCred(this)"
-        data-ws="${ws.id}" data-user="${escAttr(r.username)}" data-pass="${escAttr(pw)}"
-        title="Mark as local admin">&#x1F4BB;</button>`
-    : '';
-
-  return `<td class="skull-col">${skullBtn}${lapBtn}</td>`;
+  if (!canSkull) return '<td class="skull-col"></td>';
+  const skullBtn = `<button class="skull-btn${isAcred ? ' marked' : ''}"
+      onclick="toggleAdminCred(this)"
+      data-ws="${ws.id}" data-domain="${escAttr(dom)}"
+      data-user="${escAttr(r.username)}" data-pass="${escAttr(pw)}"
+      title="Mark as domain admin">&#9760;</button>`;
+  return `<td class="skull-col">${skullBtn}</td>`;
 }
 function _copyTd(r, domain, dispPw, dispCtype, allowManage = true) {
   const u = r.username || '', d = domain !== undefined ? domain : (r.cred_domain || r.domain || '');

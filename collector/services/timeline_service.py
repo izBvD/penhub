@@ -55,9 +55,11 @@ def _override(cur, wid, kind):
 def _host_title(cur, host_id):
     if not host_id:
         return ""
-    h = cur.execute("SELECT hostname, domain, ip FROM hosts WHERE id=?", (host_id,)).fetchone()
+    h = cur.execute("SELECT hostname, domain, ip, hidden FROM hosts WHERE id=?", (host_id,)).fetchone()
     if not h:
         return ""
+    if h["hidden"]:
+        return None
     if h["hostname"] and h["domain"]:
         return f"{h['hostname']} ({h['domain']})"
     return h["hostname"] or h["ip"] or ""
@@ -79,11 +81,13 @@ def _fmt_acct(domain, username, password, brutforced):
 
 
 def _secret_for(cur, wid, domain, username):
-    """Best secret for a (domain, username): brutforced > plaintext > hash."""
+    """Best secret for a (domain, username): brutforced > plaintext > hash.
+    Hidden credentials never yield a secret."""
     r = cur.execute("""
         SELECT password, brutforced FROM credentials
         WHERE workspace_id=? AND LOWER(username)=LOWER(?)
           AND LOWER(COALESCE(domain,''))=LOWER(COALESCE(?,''))
+          AND hidden = 0
           AND password<>'' AND password<>'<empty_password>'
         ORDER BY (CASE WHEN brutforced IS NOT NULL AND brutforced<>'' THEN 0
                        WHEN credtype='plaintext' THEN 1 ELSE 2 END), id ASC
@@ -93,13 +97,16 @@ def _secret_for(cur, wid, domain, username):
 
 
 def _first_admin_cred(cur, wid, host_id):
-    """`DOMAIN\\user:secret` of the credential that first gained admin on this host."""
+    """`DOMAIN\\user:secret` of the credential that first gained admin on this host.
+    Only visible hosts (h.hidden=0) and visible credentials (hidden=0)."""
     if not host_id:
         return ""
     r = cur.execute("""
         SELECT c.domain, c.username, c.password, c.brutforced FROM auth_relations ar
         JOIN credentials c ON c.id = ar.credential_id
+        JOIN hosts h ON h.id = ar.host_id AND h.hidden = 0
         WHERE ar.workspace_id=? AND ar.host_id=? AND ar.relation_type='admin'
+          AND c.hidden = 0
         ORDER BY ar.id ASC LIMIT 1
     """, (wid, host_id)).fetchone()
     if not r or not r["username"]:
@@ -108,7 +115,10 @@ def _first_admin_cred(cur, wid, host_id):
 
 
 def _pwned_detail(cur, wid, host_title, host_id):
-    """Combine the pwned host with the credential used: 'HOST · DOMAIN\\user'."""
+    """Combine the pwned host with the credential used: 'HOST · DOMAIN\\user'.
+    host_title=None (hidden host) -> no detail at all, never the cred secret."""
+    if host_title is None:
+        return None
     cred = _first_admin_cred(cur, wid, host_id)
     if host_title and cred:
         return f"{host_title} · {cred}"
@@ -124,7 +134,7 @@ def _auto(cur, wid, kind):
         placeholders = ",".join("?" * len(_GUEST))
         r = cur.execute(f"""
             SELECT domain, username, password, brutforced, updated_at FROM credentials
-            WHERE workspace_id=? AND hidden=0 AND hidden_by_strike=0
+            WHERE workspace_id=? AND hidden=0
               AND ((credtype='hash') OR (password <> '' AND password <> '<empty_password>'))
               AND LOWER(username) NOT IN ({placeholders})
               AND updated_at IS NOT NULL
@@ -136,12 +146,16 @@ def _auto(cur, wid, kind):
     if kind == "first_pwned":
         r = cur.execute("SELECT ref_host_id, title, created_at FROM notifications"
                         " WHERE workspace_id=? AND type='pwn3d'"
+                        "   AND (ref_host_id IS NULL OR ref_host_id NOT IN"
+                        "         (SELECT id FROM hosts WHERE hidden = 1))"
                         " ORDER BY created_at ASC LIMIT 1", (wid,)).fetchone()
         if r:
             return (r["created_at"], _pwned_detail(cur, wid, r["title"] or "", r["ref_host_id"]))
-        # fallback (approximate): the earliest admin relation carries the host + cred
-        r = cur.execute("SELECT host_id, MIN(updated_at) AS ts FROM auth_relations"
-                        " WHERE workspace_id=? AND relation_type='admin' AND updated_at IS NOT NULL",
+        # fallback (approximate): the earliest admin relation on a visible host
+        # carries the host + cred (hidden hosts are never selected)
+        r = cur.execute("SELECT ar.host_id, MIN(ar.updated_at) AS ts FROM auth_relations ar"
+                        " JOIN hosts h ON h.id = ar.host_id AND h.hidden = 0"
+                        " WHERE ar.workspace_id=? AND ar.relation_type='admin' AND ar.updated_at IS NOT NULL",
                         (wid,)).fetchone()
         if not (r and r["ts"]):
             return None
@@ -156,7 +170,8 @@ def _auto(cur, wid, kind):
             return (r["created_at"], f"{acct}:{s}" if (acct and s) else acct)
         r = cur.execute("SELECT domain, username, password, brutforced, MIN(updated_at) AS ts"
                         " FROM credentials"
-                        " WHERE workspace_id=? AND admin_cred=1 AND updated_at IS NOT NULL",
+                        " WHERE workspace_id=? AND admin_cred=1 AND hidden = 0"
+                        "   AND updated_at IS NOT NULL",
                         (wid,)).fetchone()
         if not (r and r["ts"]):
             return None

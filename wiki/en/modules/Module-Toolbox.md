@@ -45,12 +45,12 @@ Prepare lists for credential spray runs.
 
 | Button                 | Downloads                                                                                                                                                      |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **↓ ALL UNIQ LOGINS**  | Unique logins (credentials + DPAPI SMB), lowercase, no Guest. TXT.                                                                                             |
+| **↓ ALL UNIQ LOGINS**  | Unique logins (credentials + DPAPI SMB + custom), lowercase, no Guest. TXT.                                                                                             |
 | **↓ ALL UNIQ PASS**    | Unique plaintext passwords after HK-brute (cracked hashes count as plaintext). TXT.                                                                            |
 | **↓ ALL UNIQ HASHES**  | Unique uncracked NT hashes. TXT.                                                                                                                               |
 | **↓ ALL UNIQ IP**      | Unique IPs of all discovered hosts. TXT.                                                                                                                       |
-| **↓ DOWNLOAD ARCHIVE** | ZIP of **5 files** for nxc spray: `not_pwnd_ip.txt` + `plaintext_logins.txt` + `plaintext_passes.txt` + `hashes_logins.txt` + `hashes_passes.txt`. 1:1 lines. |
-| **↓ NOT PWN3D IPs**    | Just `not_pwnd_ip.txt` — hosts with no successful admin authentication.                                                                                        |
+| **↓ DOWNLOAD ARCHIVE** | ZIP of **5 files** for nxc spray: `not_pwn3d_ip.txt` + `plaintext_logins.txt` + `plaintext_passes.txt` + `hashes_logins.txt` + `hashes_passes.txt`. 1:1 lines. |
+| **↓ NOT PWN3D IPs**    | Just `not_pwn3d_ip.txt` — hosts with no successful admin authentication.                                                                                        |
 
 **HOW TO USE** contains instructions and typical commands.
 
@@ -62,9 +62,9 @@ Prepare lists for credential spray runs.
 
 Everything needed to prepare an operator's environment (see **[Installation — Operator Client](../install/Installation-Operator-Client.md)**).
 
-- **↓ DOWNLOAD SCRIPTS** — ZIP with `nxc_collector`, `nxce.py`, `nxc_updater.py`, `dicgenerat.py`, `collector_dc.py`, `collector_hosts.py`.
+- **↓ DOWNLOAD SCRIPTS** — ZIP with `nxc_collector`, `nxce.py`, `nxc_updater.py`, `dicgenerat.py`, `collector_dc.py`, `collector_hosts.py`, `collector_enum_cve.py`.
   Install: `./nxc_collector --install`, then restart the terminal.
-  The installer places the four scripts in `/usr/local/bin` (or `~/bin`) and the two `.py` NXC modules in `~/.nxc/modules/`.
+  The installer places the four scripts in `/usr/local/bin` (or `~/bin`) and the three `.py` NXC modules in `~/.nxc/modules/`.
 - **COPY CONFIG STRING** — builds and copies the ready-to-use command:
   ```
   nxc_collector -ws --server http://<IP> --port <PORT> --pass "<password>" --workspace <project> --operator <you>

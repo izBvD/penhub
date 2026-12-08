@@ -32,9 +32,11 @@ _RP_FRAGMENT = r"""
       <div class="tb-block-hdr hdr-cyan">&#128187; LOCAL ADMIN FOUNDER</div>
       <div class="tb-hint" style="margin-bottom:8px">
         Auto-detects <strong style="color:var(--fg0)">local admins</strong>
-        (operator-marked + admin-proven on SMB). A second section below lists
-        <strong style="color:var(--fg0)">local credentials whose secret repeats
-        across &ge;2 machines</strong> (lateral-movement candidates). XLSX, two sections.
+        (admin-proven on SMB). The export has three sections: LOCAL ADMINS
+        (proven SMB admins), <strong style="color:var(--fg0)">REUSED LOCAL
+        CREDENTIALS</strong> (secret repeats across &ge;2 machines — lateral-movement
+        candidates), and <strong style="color:var(--fg0)">ALL LOCAL CREDENTIALS</strong>
+        (every unique local account with its machines). XLSX, three sections.
       </div>
       <div class="actions-row">
         <button class="btn tb-dl-btn" onclick="RPModule.exportLocalAdmins()"

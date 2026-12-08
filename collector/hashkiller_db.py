@@ -982,7 +982,8 @@ def smart_enrich_workspace(workspace_id: int, workspace_name: str = "",
     NT hash is computed from the plaintext, every recorded pair is correct by
     construction — there is no host+login heuristic to verify or reject.
     Empty / sentinel passwords are skipped; brutforced (HK-cracked) values are NOT
-    a source — only genuine plaintext.
+    a source — only genuine plaintext. Only visible (hidden=0) rows are used:
+    hidden/excluded rows do not take part in the wordlist.
 
     Returns {added, skipped}.
     """
@@ -996,6 +997,7 @@ def smart_enrich_workspace(workspace_id: int, workspace_name: str = "",
         for r in cur.execute("""
             SELECT DISTINCT password AS p FROM credentials
              WHERE workspace_id=? AND credtype='plaintext'
+               AND hidden=0
                AND password NOT IN ('', ?)
             UNION
             SELECT DISTINCT password AS p FROM custom_credentials
@@ -1003,7 +1005,8 @@ def smart_enrich_workspace(workspace_id: int, workspace_name: str = "",
                AND password NOT IN ('', ?)
             UNION
             SELECT DISTINCT password AS p FROM dpapi_secrets
-             WHERE workspace_id=? AND password IS NOT NULL
+             WHERE workspace_id=? AND hidden=0
+               AND password IS NOT NULL
                AND password NOT IN ('', ?)
         """, (workspace_id, _EMPTY_PASSWORD, workspace_id, _EMPTY_PASSWORD,
               workspace_id, _EMPTY_PASSWORD)).fetchall():

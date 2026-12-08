@@ -11,7 +11,8 @@ Regressions covered:
 - XLSX formula injection (=password must not become a formula cell)
 - Guest filter (Guest/DefaultAccount hidden by default)
 - Strike IP: shared credential must not be hidden when striking only one of its hosts
-- Strike/restore: credential stuck hidden after gaining auth_relation on new host (hidden_by_strike fix)
+- Strike/restore: credential gains an auth_relation on a new visible host between
+  strike and restore (exclusion-rule semantics, hidden_by_exclusion)
 """
 
 from io import BytesIO
@@ -309,68 +310,6 @@ def test_spray_archive_cracked_custom_goes_to_plaintext(auth_client, workspace_i
                         (workspace_id, NT))
 
 
-def test_export_allcred_local_admin_section(auth_client):
-    """
-    LOCAL ADMIN section: appears between Plaintext and Hashes; each machine row is separate
-    (dedup uses real domain names so 2 machines with same creds = 2 rows, not 1).
-    """
-    r = auth_client.post("/api/workspaces", json={"name": "la-export-test"})
-    ws_id = r.json()["id"]
-
-    _base = {"dpapi_secrets": [], "shares": [], "ssh_keys": [],
-             "conf_checks_results": [], "directory_listings": []}
-    # Two different machines, same (username, password) — must appear as 2 rows in LOCAL ADMIN
-    for machine in ("MACHINE-A", "MACHINE-B"):
-        auth_client.post("/api/sync", json={
-            "workspace": "la-export-test", "operator": "tester",
-            "data": {
-                "hosts": [{"ip": f"10.20.0.{'1' if machine == 'MACHINE-A' else '2'}",
-                           "hostname": machine, "domain": machine, "signing": 0,
-                           "smbv1": 0, "spooler": 0, "zerologon": 0, "petitpotam": 0,
-                           "dc": 0, "nla": None, "signing_required": None,
-                           "channel_binding": None, "port": 445, "banner": None, "instances": None}],
-                "credentials": [{"proto": "SMB", "domain": machine, "username": "localadm",
-                                  "password": "L0c@l!", "credtype": "plaintext"}],
-                "auth_relations": [],
-                **_base,
-            },
-        })
-    # Mark as local admin
-    auth_client.post("/api/credentials/set_local_admin_cred",
-                     json={"workspace_id": ws_id, "username": "localadm",
-                           "password": "L0c@l!", "local_admin_cred": 1})
-
-    resp = auth_client.get(f"/api/export/allcred?workspace_id={ws_id}")
-    assert resp.status_code == 200
-    wb = openpyxl.load_workbook(BytesIO(resp.content))
-    ws_xl = wb.active
-
-    # Find LOCAL ADMIN separator row
-    la_sep_row = next(
-        (row[0].row for row in ws_xl.iter_rows() if row[0].value == "LOCAL ADMIN"),
-        None,
-    )
-    assert la_sep_row is not None, "LOCAL ADMIN separator not found in XLSX"
-
-    # Header row immediately after separator
-    la_hdr_row = la_sep_row + 1
-    assert [ws_xl.cell(la_hdr_row, c).value for c in range(1, 6)] == [
-        "Service", "Machine", "Login", "Password", "Type"
-    ], "LOCAL ADMIN header columns must be Service|Machine|Login|Password|Type"
-
-    # Both machine rows must appear (not collapsed to 1)
-    data_rows = []
-    for row_idx in range(la_hdr_row + 1, ws_xl.max_row + 1):
-        label = ws_xl.cell(row_idx, 1).value
-        if label in ("HASHES", "DPAPI", "CUSTOM") or label is None:
-            break
-        data_rows.append(ws_xl.cell(row_idx, 3).value)  # Login column
-
-    assert data_rows.count("localadm") == 2, (
-        "LOCAL ADMIN section must have 2 rows (one per machine) — must not group identical credentials"
-    )
-
-
 # ═══════════════════════════════════════════════════════════════════════════════
 # Sync regressions
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -599,18 +538,20 @@ def test_strike_no_cross_host_hiding(auth_client):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# hidden_by_strike regression — credential stuck hidden after gaining new host
+# Strike/restore regression — credential gains a new host between strike and restore
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def test_strike_restore_after_credential_gains_new_host(auth_client):
     """
-    Bug B fix: credential hidden by strike must restore even when it gained
-    a new auth_relation on a non-honeypot host between strike and restore.
+    Strike/restore: скрытие идёт через exact-IP правило и маркер
+    hidden_by_exclusion; правило снимается restore_strike, показ делает
+    apply_rules.
 
     Scenario:
-      1. cred exclusively on honeypot → strike → hidden (hidden_by_strike=1)
-      2. sync: same cred now also on normal host (new auth_relation added)
-      3. restore_strike → cred must become visible (hidden_by_strike filter, not NOT EXISTS)
+      1. cred exclusively on the struck host → strike → hidden (hidden_by_exclusion=1)
+      2. sync: same cred now also on a visible host (new auth_relation added)
+         → cred becomes visible (it authenticates on a visible host)
+      3. restore_strike → правило снято, cred stays visible
     """
     r = auth_client.post("/api/workspaces", json={"name": "hbs-regression-test"})
     ws_id = r.json()["id"]
@@ -631,14 +572,14 @@ def test_strike_restore_after_credential_gains_new_host(auth_client):
     _cred = [{"proto": "SMB", "domain": "corp.local", "username": "victim_user",
                "password": "VictimPass!", "credtype": "plaintext"}]
 
-    # Step 1: sync — cred exclusively on honeypot host
+    # Step 1: sync — cred exclusively on the soon-to-be-struck host
     auth_client.post("/api/sync", json={
         "workspace": "hbs-regression-test", "operator": "op",
         "data": {"hosts": [_host("10.88.0.1", "honeypot")], "credentials": _cred,
                  "auth_relations": [_rel("10.88.0.1")], **_base},
     })
 
-    # Step 2: strike the honeypot — cred must be hidden
+    # Step 2: strike the host — exact-IP правило, cred must be hidden
     auth_client.post("/api/hosts/strike", json={"workspace_id": ws_id, "host_ip": "10.88.0.1"})
     visible_after_strike = {c["username"] for c in auth_client.get(
         f"/api/credentials?workspace_id={ws_id}&hide_guest=false"
@@ -652,162 +593,16 @@ def test_strike_restore_after_credential_gains_new_host(auth_client):
                  "auth_relations": [_rel("10.88.0.2")], **_base},
     })
 
-    # Step 4: restore the honeypot — cred must come back
+    # Step 4: restore the struck host — правило снято, cred must stay visible
     auth_client.post("/api/hosts/restore_strike",
                      json={"workspace_id": ws_id, "host_ip": "10.88.0.1"})
     visible_after_restore = {c["username"] for c in auth_client.get(
         f"/api/credentials?workspace_id={ws_id}&hide_guest=false"
     ).json()["rows"]}
     assert "victim_user" in visible_after_restore, (
-        "victim_user must be visible after restore_strike: hidden_by_strike=1 filter "
-        "must allow restore even though the credential now also auths on a normal host"
+        "victim_user must be visible after restore_strike: точное правило снято, "
+        "показ делает apply_rules"
     )
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# Local admin flag (set_local_admin_cred)
-# ═══════════════════════════════════════════════════════════════════════════════
-
-def _la_ws(auth_client, name):
-    """Create workspace and return id."""
-    return auth_client.post("/api/workspaces", json={"name": name}).json()["id"]
-
-
-def _la_sync(auth_client, ws_name, creds, rels=None):
-    payload = {
-        "workspace": ws_name, "operator": "tester",
-        "data": {
-            "hosts": [{"ip": "10.1.0.1", "hostname": "PC01", "domain": "WORKGROUP",
-                       "signing": 0, "smbv1": 0, "spooler": 0, "zerologon": 0, "petitpotam": 0,
-                       "dc": 0, "nla": None, "signing_required": None, "channel_binding": None,
-                       "port": 445, "banner": None, "instances": None}],
-            "credentials": creds,
-            "auth_relations": rels or [],
-            "dpapi_secrets": [], "shares": [], "ssh_keys": [],
-            "conf_checks_results": [], "directory_listings": [],
-        },
-    }
-    return auth_client.post("/api/sync", json=payload)
-
-
-def test_local_admin_mark_and_field_returned(auth_client):
-    """Happy path: mark as local admin, flag returned by API."""
-    ws_id = _la_ws(auth_client, "la-mark-test")
-    _la_sync(auth_client, "la-mark-test",
-             creds=[{"proto": "SMB", "domain": "PC01", "username": "ladmin",
-                     "password": "Loc@lP@ss!", "credtype": "plaintext"}],
-             rels=[{"proto": "SMB", "host_ip": "10.1.0.1", "cred_domain": "PC01",
-                    "cred_username": "ladmin", "cred_password": "Loc@lP@ss!",
-                    "cred_credtype": "plaintext", "relation_type": "admin", "shell": 0}])
-
-    r = auth_client.post("/api/credentials/set_local_admin_cred",
-                         json={"workspace_id": ws_id, "username": "ladmin",
-                               "password": "Loc@lP@ss!", "local_admin_cred": 1})
-    assert r.status_code == 200
-    assert r.json()["ok"] is True
-
-    creds = auth_client.get(
-        f"/api/credentials?workspace_id={ws_id}&hide_guest=false"
-    ).json()["rows"]
-    assert any(c["username"] == "ladmin" and c["local_admin_cred"] == 1 for c in creds), (
-        "local_admin_cred=1 must be returned after marking"
-    )
-
-
-def test_local_admin_unmark(auth_client):
-    """Un-marking sets local_admin_cred back to 0."""
-    ws_id = _la_ws(auth_client, "la-unmark-test")
-    _la_sync(auth_client, "la-unmark-test",
-             creds=[{"proto": "SMB", "domain": "MYMACHINE", "username": "unmark_user",
-                     "password": "Unm@rk!", "credtype": "plaintext"}])
-
-    auth_client.post("/api/credentials/set_local_admin_cred",
-                     json={"workspace_id": ws_id, "username": "unmark_user",
-                           "password": "Unm@rk!", "local_admin_cred": 1})
-    auth_client.post("/api/credentials/set_local_admin_cred",
-                     json={"workspace_id": ws_id, "username": "unmark_user",
-                           "password": "Unm@rk!", "local_admin_cred": 0})
-
-    creds = auth_client.get(
-        f"/api/credentials?workspace_id={ws_id}&hide_guest=false"
-    ).json()["rows"]
-    assert any(c["username"] == "unmark_user" and c["local_admin_cred"] == 0 for c in creds), (
-        "local_admin_cred must be 0 after un-marking"
-    )
-
-
-def test_local_admin_domain_threshold_blocks_real_domain(auth_client):
-    """Credentials with domain appearing ≥ 10 times are silently skipped."""
-    ws_id = _la_ws(auth_client, "la-threshold-test")
-    # Sync 10 credentials with the same domain — crosses the threshold
-    creds = [
-        {"proto": "SMB", "domain": "bigcorp.local", "username": f"user{i}",
-         "password": "Same1!", "credtype": "plaintext"}
-        for i in range(10)
-    ]
-    _la_sync(auth_client, "la-threshold-test", creds=creds)
-
-    # Try to mark user0 — domain bigcorp.local appears 10 times → must be skipped
-    r = auth_client.post("/api/credentials/set_local_admin_cred",
-                         json={"workspace_id": ws_id, "username": "user0",
-                               "password": "Same1!", "local_admin_cred": 1})
-    assert r.status_code == 200  # endpoint returns ok (silent skip)
-
-    creds_resp = auth_client.get(
-        f"/api/credentials?workspace_id={ws_id}&hide_guest=false"
-    ).json()["rows"]
-    assert all(c["local_admin_cred"] == 0 for c in creds_resp), (
-        "No credential must be marked when domain appears ≥ 10 times (real domain threshold)"
-    )
-
-
-def test_local_admin_mass_marking_by_username_password(auth_client):
-    """Marking by (username, password) covers all matching rows across machine domains."""
-    ws_id = _la_ws(auth_client, "la-mass-test")
-    # Same (username, password), two different machine-name domains (both < 10 occurrences)
-    creds = [
-        {"proto": "SMB", "domain": "MACHINE1", "username": "shared_admin",
-         "password": "Sh@red!", "credtype": "plaintext"},
-        {"proto": "SMB", "domain": "MACHINE2", "username": "shared_admin",
-         "password": "Sh@red!", "credtype": "plaintext"},
-    ]
-    _la_sync(auth_client, "la-mass-test", creds=creds)
-
-    auth_client.post("/api/credentials/set_local_admin_cred",
-                     json={"workspace_id": ws_id, "username": "shared_admin",
-                           "password": "Sh@red!", "local_admin_cred": 1})
-
-    creds_resp = auth_client.get(
-        f"/api/credentials?workspace_id={ws_id}&hide_guest=false"
-    ).json()["rows"]
-    marked = [c for c in creds_resp if c["username"] == "shared_admin"]
-    assert len(marked) == 2, "Both rows must be present"
-    assert all(c["local_admin_cred"] == 1 for c in marked), (
-        "Both machine-domain rows must be marked as local admin"
-    )
-
-
-def test_local_admin_field_in_get_results(auth_client):
-    """get_results() returns local_admin_cred field."""
-    ws_id = _la_ws(auth_client, "la-results-test")
-    _la_sync(auth_client, "la-results-test",
-             creds=[{"proto": "SMB", "domain": "BOXPC", "username": "res_admin",
-                     "password": "R3s@dmin!", "credtype": "plaintext"}],
-             rels=[{"proto": "SMB", "host_ip": "10.1.0.1", "cred_domain": "BOXPC",
-                    "cred_username": "res_admin", "cred_password": "R3s@dmin!",
-                    "cred_credtype": "plaintext", "relation_type": "admin", "shell": 0}])
-
-    auth_client.post("/api/credentials/set_local_admin_cred",
-                     json={"workspace_id": ws_id, "username": "res_admin",
-                           "password": "R3s@dmin!", "local_admin_cred": 1})
-
-    results = auth_client.get(
-        f"/api/results?workspace_id={ws_id}&relation=admin"
-    ).json()["rows"]
-    row = next((r for r in results if r["username"] == "res_admin"), None)
-    assert row is not None, "res_admin must appear in results"
-    assert "local_admin_cred" in row, "local_admin_cred field must be present in get_results response"
-    assert row["local_admin_cred"] == 1
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

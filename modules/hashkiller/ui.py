@@ -42,6 +42,10 @@ Unknown hash types are skipped. Multiple lines accepted. Paste .potfile contents
                 title="Same as SERVER FILE but uses most of the free RAM for max speed (safe — leaves headroom)">
           &#128165; RAM-KILLER</button>
       </div>
+      <div class="hk-hint">
+        Upload .potfile / .txt &mdash; loads hash:plain pairs from a hashcat potfile or a plain text list
+        into the current database. Same formats as the paste area above; duplicates are skipped.
+      </div>
       <div id="importResult" class="result-msg"></div>
 
       <!-- Inner block: add by password (hashed locally to NT, then usable by KILL THEM ALL) -->
@@ -63,6 +67,10 @@ Blank lines and # comments are skipped."></textarea>
           </label>
           <span id="pwFileName" class="file-name"></span>
           <button class="btn action-btn" id="pwImportBtn" onclick="HKModule.doImportPasswords()">&#9654; ADD PASSWORDS</button>
+        </div>
+        <div class="hk-hint">
+          Upload .txt &mdash; loads a plaintext password list (one per line) and hashes each locally to NT,
+          adding them as pairs so KILL THEM ALL can apply them.
         </div>
         <div id="pwResult" class="result-msg"></div>
       </div>
@@ -105,6 +113,62 @@ Blank lines and # comments are skipped."></textarea>
           &#9762; ALL WORKSPACES</button>
         <span class="danger-hint">applies to all projects incl. archived</span>
       </div>
+
+      <!-- How to use — ACTIONS (collapsible, ENG/RUS) -->
+      <div class="how-to-section">
+        <div class="how-to-toggle" onclick="HKModule.toggleHowTo('howActionsBody','actionsHowArrow')">
+          <span class="how-to-arrow" id="actionsHowArrow">&#9654;</span> HOW TO USE
+        </div>
+        <div id="howActionsBody" class="how-to-body" hidden>
+          <div class="how-lang">
+            <button type="button" class="how-lang-btn active" data-lang="en" onclick="HKModule.setHowLang('howActionsBody','en')">ENG</button>
+            <button type="button" class="how-lang-btn" data-lang="ru" onclick="HKModule.setHowLang('howActionsBody','ru')">RUS</button>
+          </div>
+          <pre class="how-pre-en">
+WHAT EACH BUTTON DOES
+  SMART ENRICH — hash every genuine plaintext password in this project
+    (credentials, custom imports, DPAPI secrets) to NT and store the pair.
+    Correct by construction, no guessing. Run it first.
+  KILL THEM ALL — for this project, look up every uncracked hash in the HK DB
+    and fill the Brutforced column. Run after SMART ENRICH and after every import.
+  HASHES.TXT — download all uncracked NT hashes for a hashcat run:
+    hashcat -m 1000 hashes.txt wordlist.txt -O
+    Crack them, then import the .potfile back in Block 1.
+  sync (the small circular button) — drop Brutforced entries whose source pair
+    was deleted from the DB. Run it if a hash still shows a password that is gone.
+
+ALL WORKSPACES (red) — KILL THEM ALL across every project, archived included.
+  Use sparingly; it touches all data.
+
+ORDER OF USE
+  1. SMART ENRICH — free pairs from data you already have.
+  2. HASHES.TXT — crack with hashcat — upload .potfile in IMPORT.
+  3. KILL THEM ALL — the Brutforced column fills.
+  4. Turn on the HK toggle in the NXC view to see cracked passwords.
+          </pre>
+          <pre class="how-pre-ru" hidden>
+ЧТО ДЕЛАЕТ КАЖДАЯ КНОПКА
+  SMART ENRICH — хэширует каждый настоящий пароль проекта (учётки, кастомные
+    импорты, DPAPI) в NT и сохраняет пару. Ошибок нет по построению — это первый шаг.
+  KILL THEM ALL — по текущему проекту сверяет все невзломанные хэши с базой HK
+    и заполняет колонку Brutforced. Запускать после SMART ENRICH и после каждого импорта.
+  HASHES.TXT — скачивает все невзломанные NT-хэши для прогона в hashcat:
+    hashcat -m 1000 hashes.txt wordlist.txt -O
+    Взломали — импортируйте .potfile обратно в блоке 1.
+  sync (мелкая кнопка со стрелкой) — чистит записи Brutforced, чья исходная пара
+    удалена из базы. Жмите, если хэш всё ещё показывает пароль, которого уже нет.
+
+ALL WORKSPACES (красная) — KILL THEM ALL по всем проектам, включая архивные.
+  Не частите: затрагивает все данные.
+
+ПОРЯДОК
+  1. SMART ENRICH — бесплатные пары из того, что уже есть.
+  2. HASHES.TXT — взлом в hashcat — загрузка .potfile в IMPORT.
+  3. KILL THEM ALL — колонка Brutforced заполняется.
+  4. Включите тумблер HK в NXC-виде, чтобы видеть взломанные пароли.
+          </pre>
+        </div>
+      </div>
     </div>
 
     <!-- ═══ BLOCK 3: DB WORK ══════════════════════════════════════════════ -->
@@ -136,9 +200,14 @@ Blank lines and # comments are skipped."></textarea>
           &#9888;&#8659; EXPORT WARNING</button>
       </div>
 
-      <!-- Row 3: delete pair -->
+      <!-- Row 3: delete pair (separated from exports on purpose) -->
+      <div class="delete-sep"></div>
       <div class="card-title" style="margin-top:4px;margin-bottom:6px">
         DELETE PAIR — by hash or plaintext
+      </div>
+      <div class="hk-hint" style="margin-bottom:8px">
+        Enter a hash (32-hex), a plaintext, or a hash:plain pair. Matches are shown for review first &mdash;
+        nothing is deleted until you confirm. DELETE FROM FILE removes every match from an uploaded list in one go.
       </div>
       <div class="delete-wrap">
         <input type="text" id="deleteInput"
@@ -168,10 +237,14 @@ Blank lines and # comments are skipped."></textarea>
     <!-- ═══ BLOCK 4: HOW TO USE ═══════════════════════════════════════════ -->
     <div class="card how-to">
       <div class="hk-block-hdr hdr-dim how-to-toggle" onclick="HKModule.toggleHowTo()">
-        <span class="how-to-arrow" id="howArrow">&#9654;</span> HOW TO USE
+        <span class="how-to-arrow" id="howArrow">&#9654;</span> HOW TO USE &mdash; HASHKILLER
       </div>
       <div id="howToBody" class="how-to-body" hidden>
-        <pre>
+        <div class="how-lang">
+          <button type="button" class="how-lang-btn active" data-lang="en" onclick="HKModule.setHowLang('howToBody','en')">ENG</button>
+          <button type="button" class="how-lang-btn" data-lang="ru" onclick="HKModule.setHowLang('howToBody','ru')">RUS</button>
+        </div>
+        <pre class="how-pre-en">
 IMPORT (Block 1)
   Paste hash:plain pairs or upload a .potfile directly from hashcat.
   Supported formats:
@@ -201,12 +274,11 @@ IMPORT (Block 1)
     leaves headroom so the host stays alive. Use it for the heaviest imports.
 
 ACTIONS (Block 2)
-  ① SMART ENRICH — analyses the selected workspace and infers hash↔plain pairs:
-      If on the same host the same login authenticated with EXACTLY one plaintext
-      AND EXACTLY one hash, those are assumed to match.
-      Ambiguous cases (multiple plaintexts or multiple hashes) are skipped.
-      Cross-operator matches on the same host count as a valid match.
-      Found pairs are added to HK DB with smart=true.
+  ① SMART ENRICH — hashes every genuine plaintext password in the selected
+      workspace (credentials + custom imports + DPAPI secrets, credtype=plaintext;
+      empty/sentinel values skipped) to its NT hash locally and stores the
+      hash:plaintext pair with smart=true. No host/login heuristics: every pair is
+      correct by construction. Already-cracked (brutforced) values are not a source.
 
   ② KILL THEM ALL — for the selected workspace: looks up every uncracked hash in
       HK DB and writes the cracked password into the Brutforced column.
@@ -239,6 +311,73 @@ Typical workflow:
   2. HASHES.TXT → crack with hashcat → upload .potfile via IMPORT
   3. KILL THEM ALL → hashes resolved in Brutforced column
   4. Enable &#128275; HK toggle in NXC view to show cracked passwords
+        </pre>
+        <pre class="how-pre-ru" hidden>
+ИМПОРТ (блок 1)
+  Вставьте пары hash:plain или загрузите .potfile прямо из hashcat.
+  Поддерживаемые форматы:
+    HASH:PLAIN          — 8846f7eaee8fb117ad06bdd830b7586c:Password1
+    LM:NT:PLAIN         — aad3b435...:8846f7...:Password1
+    $NT$HASH:PLAIN      — $NT$8846f7...:Password1
+  Незнакомые типы хэшей молча пропускаются.
+  Пустой NT-хэш (31d6...) всегда хранится как &lt;empty_password&gt;.
+
+  ADD BY PASSWORD — вставьте (или загрузите) список паролей, по одному на строку.
+    Каждый пароль хэшируется локально в NT и сохраняется как пара, так что
+    KILL THEM ALL применит его так же, как импортированную пару hash:plain.
+    Удобно залить словарь или известные пароли в базу без hashcat.
+    Пустые строки и комментарии с # пропускаются; пароли пишутся как есть.
+
+  SERVER FILE — для очень больших potfile (несколько ГБ), которые неудобно гонять
+    через браузер. Положите файл на сервер в hk_inbox/large.potfile (scp / rsync
+    или напрямую на диск) и нажмите SERVER FILE: размер подтвердится, файл
+    польётся в базу в фоне (прогресс в ACTIONS). Форматы и правила те же.
+    Файл сам не удаляется — уберите вручную, когда закончите.
+    Если импорт прерван или сервер упал — тот же файл можно импортировать снова:
+    дубликаты пар пропускаются автоматически.
+
+  RAM-KILLER — то же, что SERVER FILE, но отдаёт большую часть свободной RAM
+    под кэш базы ради максимальной скорости на большом диске. Безопасно: всегда
+    оставляет запас, машина не падает. Для самых тяжёлых импортов.
+
+ACTIONS (блок 2)
+  ① SMART ENRICH — хэширует в NT каждый настоящий пароль выбранного проекта
+      (учётки + кастомные импорты + DPAPI, credtype=plaintext; пустые/служебные
+      значения пропускаются) и сохраняет пару с флагом smart=true. Никаких
+      эвристик по хост/логину — каждая пара верна по построению. Уже взломанные
+      (brutforced) значения источником не считаются.
+
+  ② KILL THEM ALL — по выбранному проекту сверяет все невзломанные хэши с базой
+      HK и пишет найденный пароль в колонку Brutforced.
+      Запускайте после SMART ENRICH и/или после импорта .potfile.
+
+  ③ HASHES.TXT — скачивает все невзломанные NT-хэши проекта текстом, готово для
+      hashcat:  hashcat -m 1000 hashes.txt wordlist.txt -O
+
+  ALL WORKSPACES — KILL THEM ALL по всем проектам (включая архивные).
+
+DB WORK (блок 3)
+  DOWNLOAD DB     — выгрузить весь файл hashkiller.db (бэкап / передача).
+  UPLOAD DB       — слить чужой hashkiller.db (без потерь).
+                    Конфликтующие пары (тот же хэш, другой пароль) получают
+                    warning=true — оба значения сохраняются для разбора.
+  EXPORT SMART    — скачать все пары smart=true (hash:plain, по строке).
+  EXPORT WARNING  — скачать все пары warning=true для ручной проверки.
+  DELETE PAIR     — удалить неверную / ложную пару.
+                    Введите хэш, пароль или пару hash:plain.
+                    Сначала показывается предпросмотр — удаление только после
+                    подтверждения. Если значение совпадает и в колонке хэшей, и
+                    в колонке паролей у разных записей, покажется список на разбор.
+  DELETE FROM FILE — массовое удаление. Загрузите txt с hash:plain или хэшем на
+                    строку (например, файл EXPORT WARNING): все совпадения
+                    удаляются разом, с одним подтверждением вместо каждого по
+                    отдельности. Удобно, чтобы быстро вычистить кучу конфликтов.
+
+ТИПИЧНЫЙ ПОРЯДОК:
+  1. Выбрать проект → SMART ENRICH  (бесплатные пары из имеющихся данных)
+  2. HASHES.TXT → взлом в hashcat → загрузка .potfile через IMPORT
+  3. KILL THEM ALL → хэши закрыты в колонке Brutforced
+  4. Включить тумблер &#128275; HK в NXC-виде, чтобы видеть взломанные пароли
         </pre>
       </div>
     </div>

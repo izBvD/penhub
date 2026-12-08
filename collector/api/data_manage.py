@@ -8,9 +8,15 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from collector.core.auth import verify_token
 from collector.core.constants import VULN_SLUGS
 from collector.core.models import VulnOverrideBody
+from collector.core.visibility import hidden_custom_filter
 from collector.db import db_cursor
 
 router = APIRouter()
+
+
+# Canonical hidden-host filter (shared contract with toolbox_exports.py):
+# a custom row is hidden when its non-empty ip matches a hidden host of the same workspace.
+_HIDDEN_CUSTOM_FILTER = hidden_custom_filter("custom_credentials")
 
 
 @router.get("/api/custom_creds", dependencies=[Depends(verify_token)])
@@ -21,7 +27,7 @@ def get_custom_creds(
     limit: int = 100,
 ):
     """Return rows from custom_credentials (Toolbox Block 1 import), paginated."""
-    conditions = ["workspace_id = ?"]
+    conditions = ["workspace_id = ?", _HIDDEN_CUSTOM_FILTER]
     params: list = [workspace_id]
     if search:
         like = f"%{search}%"
@@ -79,11 +85,24 @@ def set_hidden(
     hidden:       int = Body(...),  # 1 = hide, 0 = restore
 ):
     """Toggle hidden flag on credential (and all credentials sharing the same username+domain)."""
-    # GUARD: always reset hidden_by_strike=0 on manual hide/restore.
-    # Manual actions take ownership of the hidden flag regardless of strike state.
     with db_cursor() as cur:
+        if hidden == 0:
+            # GUARD: a credential hidden by an exclusion rule must not be shown
+            # manually — the exclusion rule owns its visibility.
+            blocked = cur.execute(
+                "SELECT 1 FROM credentials"
+                " WHERE workspace_id=? AND LOWER(username)=LOWER(?)"
+                " AND LOWER(COALESCE(domain,''))=LOWER(COALESCE(?,''))"
+                " AND hidden_by_exclusion=1 LIMIT 1",
+                (workspace_id, username, domain),
+            ).fetchone()
+            if blocked:
+                raise HTTPException(
+                    status_code=409,
+                    detail="credential hidden by exclusion rule — измените список EXCLUSIONS",
+                )
         cur.execute(
-            "UPDATE credentials SET hidden=?, hidden_by_strike=0"
+            "UPDATE credentials SET hidden=?"
             " WHERE workspace_id=? AND LOWER(username)=LOWER(?)"
             " AND LOWER(COALESCE(domain,''))=LOWER(COALESCE(?,'')"
             ")",
@@ -100,6 +119,19 @@ def set_dpapi_hidden(
     hidden:       int = Body(...),
 ):
     with db_cursor() as cur:
+        if hidden == 0:
+            # GUARD: a dpapi secret hidden by an exclusion rule must not be shown
+            # manually — the exclusion rule owns its visibility.
+            blocked = cur.execute(
+                "SELECT 1 FROM dpapi_secrets WHERE id=? AND workspace_id=?"
+                " AND hidden_by_exclusion=1 LIMIT 1",
+                (dpapi_id, workspace_id),
+            ).fetchone()
+            if blocked:
+                raise HTTPException(
+                    status_code=409,
+                    detail="dpapi secret hidden by exclusion rule — измените список EXCLUSIONS",
+                )
         cur.execute(
             "UPDATE dpapi_secrets SET hidden=? WHERE id=? AND workspace_id=?",
             (hidden, dpapi_id, workspace_id),

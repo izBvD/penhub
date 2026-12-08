@@ -30,7 +30,7 @@ Select a protocol (or a special view).
 
 Also in row 1:
 - **✏ MANAGE** — switches the module to Manage Mode (see below).
-- **Global search** — contains-search across the *entire* project database (all fields in all tables except numeric IDs and boolean flags). Activating it resets the selected protocol and filters. Result columns: *(type)* · Protocol · IP · Login · Password · Matched in · Details. Next to it is a reset button for protocol, filters, and search (GUEST / UNIQ / HK-bruted toggles are *not* reset).
+- **Global search** — contains-search across the main project tables (hosts, credentials, auth-relationships, DPAPI, custom, shares). Activating it resets the selected protocol and filters. Result columns: Protocol · *(type)* · IP · Login · Password · Matched in · Details. Next to it is a reset button for protocol, filters, and search (GUEST / UNIQ / HK-bruted toggles are *not* reset).
 - **CUSTOM** — displays credentials added via the Toolbox module, see [Module — Toolbox](Module-Toolbox.md).
 
 ![](../../images/nxc-filters.png)
@@ -45,7 +45,7 @@ Standalone controls not related to protocol filters:
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **XLSX ↓**       | Export the *current* table view to XLSX respecting active filters.                                                                                |
 | **GUEST**        | On by default. Hides Guest / DefaultAccount / WDAGUtilityAccount accounts (case-insensitive).                                                     |
-| **UNIQ**         | Unique credentials by domain+login+password; on collision prefers plaintext over hash, admin over loggedin, SMB > LDAP > others.                  |
+| **UNIQ**         | Unique credentials by domain+login+password+host IP; on collision prefers plaintext over hash, admin over loggedin, SMB > LDAP > others.                  |
 | **HK-bruted 🔓** | On by default. If a known plaintext exists for a hash in HashKiller — shows the password instead of the hash.                                     |
 
 Also in row 2: **local search**. Searches within the current table.
@@ -71,12 +71,12 @@ Also in row 2: **local search**. Searches within the current table.
 
 Two independent flags, toggled by buttons on the left side of each row:
 
-- **Mark as domain admin** — marks credentials as domain-administrative. Specifically toggles `admin_cred` for the entire `domain+login+password` set; all matching rows across all protocols are highlighted.
+- **Mark as domain admin** — marks credentials as domain-administrative. Specifically toggles `admin_cred` for the whole `domain+login` pair (all password variants); all matching rows across all protocols are highlighted.
 - **Mark as local admin** (💻) — marks local admin credentials. Toggles `local_admin_cred` by `username+password` (without domain). Only on SMB PWN3D rows. Mutually exclusive with the domain admin mark.
 
 The **☠ ADM CREDS** view shows them in one place:
 - **CREDS** = domain admins (`admin_cred=1`), deduplicated by domain+login+password. Watchlist names without a password appear as grey **ghost rows** — they disappear after the first sync that brings their password.
-- **LOCAL ADMIN** = list of all hosts for which local admin credentials are available (`local_admin_cred=1`), one row per host.
+- **LOCAL ADMIN** = list of all hosts for which local admin credentials are available (`local_admin_cred=1`), one row per host+credential pair (IP+login+password).
 
 The domain admin watchlist is loaded in **[Module — Toolbox](Module-Toolbox.md)** (Domain Admin Watchlist).
 
@@ -88,7 +88,7 @@ The domain admin watchlist is loaded in **[Module — Toolbox](Module-Toolbox.md
 
 Vulnerability matrix by host. Each row is a host; each column is a vulnerability; each cell is a **tri-state badge**: **YES** (vulnerable) / **no** (clean) / **—** (no data). **`—` does not mean "safe".**
 
-Filters are grouped: **REMOTE** (SMBv1, Signing OFF, Spooler, MS17-010, SMBGhost, PrintNightmare, WebDAV, noPac, Zerologon), **COERCE** (PetitPotam, PrinterBug, DFSCoerce, ShadowCoerce), and **ADMIN-ONLY** config issues (WDigest, NTLMv1, RunAsPPL, UAC). The **AND** button, when active, combines selected filters with AND logic (adds results to the view).
+Filters are grouped: **REMOTE** (SMBv1, Signing OFF, Spooler, MS17-010, SMBGhost, PrintNightmare, WebDAV, noPac, Zerologon, CVE-2025-33073 NTLM Reflection, CVE-2025-58726 Ghost SPN, CVE-2025-54918 NTLM MIC Bypass, CVE-2025-53779 BadSuccessor, CVE-2024-49019 ESC15 / EKUwu, CVE-2026-54121 Certighost, CVE-2026-27912 ResetNightmare, CVE-2026-118737 Unsigned NTLM HTTP, KB5126646 LDAP Signing Bypass), **COERCE** (PetitPotam, PrinterBug, DFSCoerce, ShadowCoerce, CVE-2026-102217 PetitPotam WebDAV Coerce), and **ADMIN-ONLY** config issues (WDigest, NTLMv1, RunAsPPL, UAC). The **AND** button, when active, combines selected filters with AND logic (narrows the view to hosts vulnerable in all selected filters).
 
 What each vulnerability means and how to remediate — see **[Vulnerability Reference](../vulns/Vulnerability-Reference.md)** and **[Vulnerability Details and Remediation](../vulns/Vulnerability-Details.md)**.
 
@@ -113,7 +113,7 @@ Extra row buttons:
 | 🗑 DELETE ALL CUSTOM | Delete **all** custom (Toolbox-imported) credentials — irreversible, requires confirm |
 
 In table view with Manage Mode enabled:
-- **Click on IP → STRIKE function**: hide the host and all its credentials (honeypot=1).
+- **Click on IP → STRIKE function**: hide the host and credentials seen only on it (honeypot=1).
 - **× on a row** (right side) → hide only that row.
 
 In the HIDDEN views you can restore items (**+** on a row), and clicking a hidden host IP (highlighted **green**) performs **RESTORE STRIKE** — restores the host and all its associated credentials.

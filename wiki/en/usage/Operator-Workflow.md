@@ -56,7 +56,7 @@ Cracked plaintext appears immediately in NXC Collector (filter **HK-bruted**) an
 
 ## Phase 4 — Password spray
 
-Grab the spray kit from **Toolbox → DOWNLOAD ARCHIVE** (or `nxce --brute ./spray` offline). It contains not-yet-captured targets plus 1:1 paired login/password and login/hash files. Run nxc spray with `--no-bruteforce --continue-on-success`, then sync new results. Repeat: new captures shrink `not_pwnd_ip.txt`, new credentials expand the spray. (**[Exports](Exports.md)**)
+Grab the spray kit from **Toolbox → DOWNLOAD ARCHIVE** (or `nxce --brute ./spray` offline). It contains not-yet-captured targets plus 1:1 paired login/password and login/hash files. Run nxc spray with `--no-bruteforce --continue-on-success`, then sync new results. Repeat: new captures shrink `not_pwn3d_ip.txt`, new credentials expand the spray. (**[Exports](Exports.md)**)
 
 ```
 view ──► crack ──► spray ──► sync ──► view …

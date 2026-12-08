@@ -46,12 +46,12 @@
 
 | Кнопка                 | Скачивает                                                                                                                                                               |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **↓ ALL UNIQ LOGINS**  | Уникальные логины (credentials + DPAPI SMB), в нижнем регистре, без Guest. TXT.                                                                                         |
+| **↓ ALL UNIQ LOGINS**  | Уникальные логины (credentials + DPAPI SMB + custom), в нижнем регистре, без Guest. TXT.                                                                                         |
 | **↓ ALL UNIQ PASS**    | Уникальные plaintext-пароли после HK-brute (взломанные хэши считаются как plaintext). TXT.                                                                              |
 | **↓ ALL UNIQ HASHES**  | Уникальные непробрученные NT-хэши. TXT.                                                                                                                                 |
 | **↓ ALL UNIQ IP**      | Уникальные IP всех обнаруженных хостов. TXT.                                                                                                                            |
-| **↓ DOWNLOAD ARCHIVE** | ZIP из **5 файлов** для спрея nxc: `not_pwnd_ip.txt` + `plaintext_logins.txt` + `plaintext_passes.txt` + `hashes_logins.txt` + `hashes_passes.txt`. Строки для nxc 1:1. |
-| **↓ NOT PWN3D IPs**    | Только `not_pwnd_ip.txt` — хосты, для которых не было авторизации с правами администратора.                                                                             |
+| **↓ DOWNLOAD ARCHIVE** | ZIP из **5 файлов** для спрея nxc: `not_pwn3d_ip.txt` + `plaintext_logins.txt` + `plaintext_passes.txt` + `hashes_logins.txt` + `hashes_passes.txt`. Строки для nxc 1:1. |
+| **↓ NOT PWN3D IPs**    | Только `not_pwn3d_ip.txt` — хосты, для которых не было авторизации с правами администратора.                                                                             |
 
 **HOW TO USE** содержит инструкции и типовые команды.
 
@@ -63,9 +63,9 @@
 
 Все необходимое для подготовки окружения оператора к работе (см. **[Установка — Клиент оператора](../install/Установка%20—%20Клиент%20оператора.md)**).
 
-- **↓ DOWNLOAD SCRIPTS** — ZIP с `nxc_collector`, `nxce.py`, `nxc_updater.py`, `dicgenerat.py`, `collector_dc.py`, `collector_hosts.py`. 
+- **↓ DOWNLOAD SCRIPTS** — ZIP с `nxc_collector`, `nxce.py`, `nxc_updater.py`, `dicgenerat.py`, `collector_dc.py`, `collector_hosts.py`, `collector_enum_cve.py`. 
 Установка : `./nxc_collector --install`, затем перезапустите терминал. 
-Установщик  кладёт четыре скрипта в `/usr/local/bin` (или `~/bin`) и два `.py` NXC-модуля в `~/.nxc/modules/`.
+Установщик  кладёт четыре скрипта в `/usr/local/bin` (или `~/bin`) и три `.py` NXC-модуля в `~/.nxc/modules/`.
 - **COPY CONFIG STRING** — формирует и копирует готовую команду:
   ```
   nxc_collector -ws --server http://<IP> --port <PORT> --pass "<пароль>" --workspace <проект> --operator <вы>

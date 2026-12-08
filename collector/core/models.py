@@ -136,13 +136,6 @@ class AdminCredBody(BaseModel):
     admin_cred: int = 1
 
 
-class LocalAdminCredBody(BaseModel):
-    workspace_id: int
-    username: str = ""
-    password: str = ""
-    local_admin_cred: int = 1
-
-
 class VulnOverrideBody(BaseModel):
     workspace_id: int
     ip: str

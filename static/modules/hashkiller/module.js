@@ -450,13 +450,25 @@ const HKModule = {
     if (list) list.innerHTML = '';
   },
 
-  // ── How-to toggle ─────────────────────────────────────────────────────────
-  toggleHowTo() {
-    const body  = this._g('howToBody');
-    const arrow = this._g('howArrow');
+  // ── How-to toggle (default = bottom HASHKILLER block; pass ids for others) ─
+  toggleHowTo(bodyId, arrowId) {
+    const body  = this._g(bodyId || 'howToBody');
+    const arrow = this._g(arrowId || 'howArrow');
     if (!body) return;
     body.hidden = !body.hidden;
     if (arrow) arrow.style.transform = body.hidden ? '' : 'rotate(90deg)';
+  },
+
+  // ── HOW TO USE language switch (ENG / RUS, per block) ──────────────────────
+  setHowLang(bodyId, lang) {
+    const body = this._g(bodyId);
+    if (!body) return;
+    body.querySelectorAll('.how-lang-btn').forEach(b =>
+      b.classList.toggle('active', b.dataset.lang === lang));
+    const en = body.querySelector('.how-pre-en');
+    const ru = body.querySelector('.how-pre-ru');
+    if (en) en.hidden = (lang !== 'en');
+    if (ru) ru.hidden = (lang !== 'ru');
   },
 
   // ── Generic message helper ────────────────────────────────────────────────

@@ -77,7 +77,25 @@ HTML_LAYOUT = r"""<body>
   <!-- Main content area -->
   <div id="appContent">
 
-  <!-- Row 1: protocol pills + global search + VULNS + ACRED -->
+  <!-- Row 0: view controls + global search + manage toggle -->
+  <div class="toolbar row1" id="protoBar">
+    <button class="pill active" id="protocolsBtn" onclick="toggleProtoRow()"
+            title="Show / hide protocol filters">&#9776; PROTOCOLS</button>
+    <button class="pill s-vulns" id="vulnsBtn" onclick="setVulns()">&#9889; VULNS</button>
+    <button class="pill s-acred" id="acredBtn" onclick="setAcred()">&#9760; ADM CREDS</button>
+    <button class="pill p-custom" id="customBtn" data-proto="CUSTOM" onclick="setProto('CUSTOM')">CUSTOM</button>
+    <div class="spacer"></div>
+    <div class="gsearch-wrap">
+      <input id="globalSearchIn" type="text" placeholder="&#128269; search..."
+             oninput="onGlobalSearch()" autocomplete="off">
+      <span class="gs-label" id="gsLabel">GLOBAL</span>
+    </div>
+    <button class="btn reset-btn" onclick="resetFilters()" title="Reset all filters">&#10005;</button>
+    <button class="btn manage-btn" id="manageBtn" onclick="toggleManageMod()"
+            title="Manage mode — show/hide credentials">&#9998;</button>
+  </div>
+
+  <!-- Row 1: protocol pills (toggled by PROTOCOLS; auto-closed in CUSTOM/VULNS/ADM CREDS) -->
   <div class="toolbar row1" id="protoRow">
     <button class="pill active"       data-proto="ALL"   onclick="setProto('ALL')">ALL</button>
     <button class="pill p-smb"        data-proto="SMB"   onclick="setProto('SMB')">SMB</button>
@@ -90,25 +108,11 @@ HTML_LAYOUT = r"""<body>
     <button class="pill p-vnc"        data-proto="VNC"   onclick="setProto('VNC')">VNC</button>
     <button class="pill p-wmi"        data-proto="WMI"   onclick="setProto('WMI')">WMI</button>
     <button class="pill p-nfs"        data-proto="NFS"   onclick="setProto('NFS')">NFS</button>
-    <button class="pill p-custom"     data-proto="CUSTOM" onclick="setProto('CUSTOM')">CUSTOM</button>
-    <div class="spacer"></div>
-    <button class="btn reset-btn" onclick="resetFilters()" title="Reset all filters">&#10005;</button>
-    <div class="gsearch-wrap">
-      <input id="globalSearchIn" type="text" placeholder="&#128269; global search..."
-             oninput="onGlobalSearch()" autocomplete="off">
-    </div>
-    <button class="pill s-vulns" id="vulnsBtn" onclick="setVulns()">&#9889; VULNS</button>
-    <button class="pill s-acred" id="acredBtn" onclick="setAcred()">&#9760; ADM CREDS</button>
-    <button class="btn manage-btn" id="manageBtn" onclick="toggleManageMod()" title="Manage mode — show/hide credentials">&#9998;</button>
   </div>
 
-  <!-- Row 2: dynamic sub-filters + local search + guest + exports -->
+  <!-- Row 2: dynamic sub-filters + action buttons -->
   <div class="toolbar row2">
     <div id="subPills"></div>
-    <div class="search-wrap">
-      <input id="searchIn" type="text" placeholder="filter table..." oninput="onSearch()">
-    </div>
-    <button class="btn reset-btn" onclick="resetFilters()" title="Reset all filters">&#10005;</button>
     <div class="spacer"></div>
     <button class="pill hk-btn on" id="hkBtn" onclick="toggleHkBruted()"
             title="HK-bruted: show hashkiller-cracked passwords">&#128275; HK</button>
@@ -117,6 +121,14 @@ HTML_LAYOUT = r"""<body>
     <button class="pill guest on" id="guestBtn" onclick="toggleGuest()"
             title="Hide guest / гость / DefaultAccount / WDAGUtilityAccount entries">&#128683; GUEST</button>
     <button class="btn xlsx"    onclick="exportXlsx()"   title="Export current view as XLSX">XLSX&#8595;</button>
+  </div>
+
+  <!-- Row 2b: filter table — always its own fixed row, right under the sub-filters -->
+  <div class="toolbar row2" id="filterRow">
+    <div class="search-wrap">
+      <input id="searchIn" type="text" placeholder="filter table..." oninput="onSearch()">
+    </div>
+    <button class="btn reset-btn" onclick="resetFilters()" title="Reset all filters">&#10005;</button>
   </div>
 
   <!-- Row 3: manage-mod hidden items (visible only when manage mode is active) -->

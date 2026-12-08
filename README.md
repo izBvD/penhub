@@ -35,12 +35,15 @@ Everything runs on your machine. No cloud, no Redis, no Postgres — just two SQ
 |--|--|
 | 🗄 **Unified credential store** | All nxc protocols (SMB, LDAP, MSSQL, SSH, WinRM, RDP, VNC, FTP, NFS, WMI) in one view with deduplication, plaintext-over-hash priority and DPAPI |
 | 🗡 **120M-hash lookup in seconds** | Global NTLM hash↔plaintext database shared across all projects — a hash cracked once is cracked everywhere, forever |
+| 🔑 **Add passwords by list** | Paste or upload a plaintext wordlist — each password is hashed to NT locally and stored as a pair, no hashcat needed |
 | ☠ **Domain admin tracking** | Upload a DA watchlist; get a notification the moment credentials for any name appear |
 | ⚡ **Vulnerability matrix** | Per-host VULNS view: Zerologon, MS17-010, SMBGhost, PrintNightmare, noPac, PetitPotam, WDigest, NTLMv1 and more |
 | 🎯 **One-click spray archive** | Paired `logins/passwords/hashes` files + not-yet-captured targets, ready for `nxc --no-bruteforce` |
+| 🧰 **Dictionary generator** | `dicgenerat` builds hashcat wordlists from a project's credentials, with login mutations (transliteration, keyboard layout, case, year tails) |
 | 📊 **Final report export** | ALL CREDS and VULNS as XLSX — attach directly to the pentest report |
+| 📄 **Reports** | Project-level timeline, auto-detected local admins and reused passwords in one module, plus one-click XLSX exports |
 | 👥 **Multi-operator real-time** | Independent crons, idempotent WAL merges — multiple operators push simultaneously, safely |
-| 🔒 **Honeypot / hide logic** | Strike a host to suppress false positives; hidden items survive syncs but stay out of spray lists |
+| 🚫 **Exclusion lists** | Hide hosts and their data by IPv4, CIDR range or hostname — suppress honeypots and false positives; excluded items stay out of views, exports and spray lists but are never deleted |
 | 📴 **Offline extractor** | `nxce` generates spray files and nxc commands from the local merged DB — no server needed |
 | ⚙ **Custom import** | Add credentials from web apps, bruteforce, or any non-nxc source via XLSX template |
 
@@ -65,7 +68,7 @@ Open `http://<server-ip>:322/` → log in → create a project.
 In PenHub, open the project → **Toolbox → Operator Environment Config → ↓ DOWNLOAD SCRIPTS**, then on the operator's machine:
 
 ```bash
-unzip penhub-scripts.zip -d penhub && cd penhub
+unzip operator_scripts.zip -d penhub && cd penhub
 chmod +x nxc_collector && ./nxc_collector --install   # installs scripts + NXC modules + cron
 
 # paste COPY CONFIG STRING from Toolbox:
@@ -74,7 +77,7 @@ nxc_collector -ws --server http://<server-ip> --port 322 --pass "StrongPasswordH
 nxc_collector --connection-test   # expect 200 OK
 ```
 
-`--install` also copies `collector_dc.py` and `collector_hosts.py` to `~/.nxc/modules/`:
+`--install` also copies `collector_dc.py`, `collector_hosts.py` and `collector_enum_cve.py` to `~/.nxc/modules/`:
 
 ```bash
 nxc smb 10.10.10.0/24 -u alice -p Password1 -M collector_hosts   # MS17-010, coerce, WDigest…
@@ -124,19 +127,3 @@ Operator: bash + Python stdlib (no pip on client side)
 State:    collector.db  (projects, hosts, credentials)
           hashkiller.db (global NTLM hash database)
 ```
-
----
-
-> ⚠️ **Authorized use only.** PenHub is a tool for legitimate, authorized pentests and red-team assessments. It aggregates data that NetExec has already obtained — it does not exploit anything itself. All data stays on your infrastructure.
-
----
-
-## ☕ Support
-
-PenHub is free and always will be — I built it for my own team, then realized it could help others too. If it helped you and you feel like sending a few coins my way, that'd be great. And if not — a star on the repo makes me happy too. I'm slowly building a sim racing setup and saving up for a decent monitor and a wheel. Anything helps me get there a bit sooner. 🏎️
-
-**Crypto:**
-
-- **BTC:** `bc1q4sxpec5tg5kxdv57yp84qjpv56dndjd7ncgxam`
-- **ETH:** `0x7c6f323bF0a550b60071d9214998366c36509500`
-- **TON:** `UQC2aEPcAfwkotE7_yS_HL8cBKYO_HNFim6CgvvMX5KWaHOs`

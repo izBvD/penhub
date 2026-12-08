@@ -45,7 +45,7 @@ See **[Module — Reports](../modules/Module-Reports.md)**.
 `DOWNLOAD ARCHIVE`:
 
 ```
-not_pwnd_ip.txt        ← targets (hosts not yet captured)
+not_pwn3d_ip.txt       ← targets (hosts not yet captured)
 plaintext_logins.txt   ┐ paired 1:1
 plaintext_passes.txt   ┘
 hashes_logins.txt      ┐ paired 1:1

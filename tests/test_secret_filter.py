@@ -105,6 +105,60 @@ def test_smart_enrich_drops_dpapi_mojibake(auth_client, workspace_id):
             hk_db.delete_by_value(bad)
 
 
+# ── integration: smart_enrich × hidden rows ─────────────────────────────────
+
+def test_smart_enrich_skips_hidden_credentials_and_dpapi(auth_client, workspace_id):
+    """Plaintext of hidden (hidden=1) credentials and DPAPI secrets must NOT leak
+    into the HK wordlist — neither as smart pairs nor anywhere in hk_pairs."""
+    VIS   = "VisiblePw1!"
+    HID   = "HiddenPw1!"
+    HIDDP = "HiddenDp1!"
+    hk_db.init_hk_db()
+    for pw in (VIS, HID, HIDDP):
+        hk_db.delete_by_value(pw)
+    with db_cursor() as cur:
+        cur.execute(
+            "INSERT INTO hosts (workspace_id, ip, hidden) VALUES (?,?,1)",
+            (workspace_id, "10.77.0.9"),
+        )
+        cur.execute(
+            "INSERT INTO credentials (workspace_id, proto, domain, username, password,"
+            " credtype, hidden) VALUES (?,?,?,?,?,?,1)",
+            (workspace_id, "SMB", "hidfix.local", "hidden_user", HID, "plaintext"),
+        )
+        cur.execute(
+            "INSERT INTO credentials (workspace_id, proto, domain, username, password,"
+            " credtype, hidden) VALUES (?,?,?,?,?,?,0)",
+            (workspace_id, "SMB", "hidfix.local", "visible_user", VIS, "plaintext"),
+        )
+        cur.execute(
+            "INSERT INTO dpapi_secrets"
+            " (workspace_id, host_ip, dpapi_type, username, password, url, hidden)"
+            " VALUES (?,?,?,?,?,?,1)",
+            (workspace_id, "10.77.0.9", "CREDENTIAL", "hidden_user", HIDDP, "http://dp/hid"),
+        )
+    try:
+        hk_db.smart_enrich_workspace(workspace_id)
+        smart = {(p["nt_hash"], p["plaintext"]) for p in hk_db.get_smart_pairs()}
+        assert (nt_hash(VIS), VIS) in smart, "visible plaintext must enrich"
+        plains = {r[0] for r in hk_db._get_hk_db()
+                  .execute("SELECT plaintext FROM hk_pairs").fetchall()}
+        for hidden_pw in (HID, HIDDP):
+            assert (nt_hash(hidden_pw), hidden_pw) not in smart, \
+                f"{hidden_pw} leaked into smart pairs"
+            assert hidden_pw not in plains, f"{hidden_pw} leaked into hk_pairs"
+    finally:
+        with db_cursor() as cur:
+            cur.execute("DELETE FROM dpapi_secrets WHERE workspace_id=? AND host_ip=?",
+                        (workspace_id, "10.77.0.9"))
+            cur.execute("DELETE FROM credentials WHERE workspace_id=? AND domain=?",
+                        (workspace_id, "hidfix.local"))
+            cur.execute("DELETE FROM hosts WHERE workspace_id=? AND ip=?",
+                        (workspace_id, "10.77.0.9"))
+        for pw in (VIS, HID, HIDDP):
+            hk_db.delete_by_value(pw)
+
+
 # ── integration: spray-archive ───────────────────────────────────────────────
 
 def test_spray_archive_drops_dpapi_mojibake(auth_client, workspace_id):

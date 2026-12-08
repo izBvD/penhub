@@ -5,7 +5,7 @@ Every time anyone, in any project, finds a plaintext password, its NT hash becom
 
 The empty password hash `31D6CFE0D16AE931B73C59D7E0C089C0` is stored as the literal `<empty_password>`.
 
-**DB fields:** `hash`, `plaintext`, `SMART` (bool), `warning` (bool). The top bar shows three counters: **pairs** / **smart** / **⚠ warning**.
+**DB fields:** `nt_hash`, `plaintext`, `smart` (bool), `warning` (bool). The top bar shows three counters: **pairs** / **smart** / **⚠ warning**.
 
 ![](../../images/hashkiller-overview.png)
 
@@ -27,7 +27,7 @@ Unknown lines are skipped.
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **▶ IMPORT**       | Import pasted text or the selected file (up to 50 MB).                                                                                                                                                                                                        |
 | **📁 SERVER FILE** | Import a large potfile pre-uploaded to the server at `hk_inbox/large.potfile`. Background task, cache limited to 256 MB. For multi-gigabyte files.                                                                                                            |
-| **💥 RAM-KILLER**  | Same as SERVER FILE, but expands the cache to a large portion (60-70%) of available RAM for maximum speed on a large database. Don't be put off by the name — it's figurative. You'll have roughly 40% of RAM remaining for server operation. |
+| **💥 RAM-KILLER**  | Same as SERVER FILE, but expands the cache up to 70% of available RAM (minus a 1 GB headroom, capped at 24 GB) for maximum speed on a large database. Don't be put off by the name — it's figurative. The host keeps at least 1 GB of free RAM for server operation. |
 
 Result shows `added / already existed / time (speed) / cache MB`.
 
@@ -43,7 +43,7 @@ Result shows `added / already existed / time (speed) / cache MB`.
 
 | Button               | What it does                                                                                                                                                                                                                                                                                                             |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **⚡ SMART ENRICH**   | Within the current project: takes every plaintext password (`credentials` + custom imports not yet marked as bruteforced), computes its NT hash locally, and adds the `nt:plaintext` pair with `SMART=true`. So a password seen once becomes a crack in every future project. Empty passwords are skipped.                |
+| **⚡ SMART ENRICH**   | Within the current project: takes every plaintext password (`credentials` + custom imports not yet marked as bruteforced + DPAPI secrets), computes its NT hash locally, and adds the `nt:plaintext` pair with `SMART=true`. So a password seen once becomes a crack in every future project. Empty passwords are skipped.                |
 | **🕽 KILL THEM ALL** | For every NT hash in the current project without a plaintext, looks for a match in HashKiller; if found — writes the password to the account's *Bruteforced* field.                                                                                                                                                      |
 | **↓ HASHES.TXT**     | Download all uncracked NT hashes for the current project (for `hashcat -m 1000`).                                                                                                                                                                                                                                        |
 | **☢ ALL WORKSPACES** | Applies KILL THEM ALL logic across *all* projects, including archived ones.                                                                                                                                                                                                                                               |

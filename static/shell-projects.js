@@ -411,6 +411,7 @@ async function openProject(id) {
   const gsi0 = document.getElementById('globalSearchIn'); if (gsi0) gsi0.value = '';
   andMode = false; andVulns.clear();
   acredMode = false; acredSub = 'creds';
+  protoRowOpen = true;
   syncProtoUI(); updateSubRow();
   document.getElementById('pager').style.display = 'flex';
   await loadData();

@@ -30,7 +30,9 @@ def get_top_domain(workspace_id: int):
 
 @router.get("/api/domain_admin_list/pending", dependencies=[Depends(verify_token)])
 def get_pending_dal(workspace_id: int):
-    """Return domain_admin_list entries that have no matching credential yet (gray rows in ADM CREDS)."""
+    """Return domain_admin_list entries that have no matching visible credential yet
+    (gray rows in ADM CREDS). Hidden credentials are treated
+    as non-existent — same semantics as all other reads."""
     with db_cursor() as cur:
         rows = cur.execute("""
             SELECT dal.domain, dal.username
@@ -41,6 +43,7 @@ def get_pending_dal(workspace_id: int):
                 WHERE c.workspace_id = dal.workspace_id
                   AND LOWER(c.domain)   = LOWER(dal.domain)
                   AND LOWER(c.username) = LOWER(dal.username)
+                  AND c.hidden = 0
               )
             ORDER BY dal.domain, dal.username
         """, (workspace_id,)).fetchall()
@@ -57,7 +60,7 @@ def upload_dal(
     Upload a list of domain admin usernames for a workspace.
     - Lines longer than 50 chars are skipped.
     - Domain is required. Values stored LOWER-cased; INSERT OR IGNORE deduplicates.
-    - Existing credentials matching domain+username are immediately marked admin_cred=1.
+    - Existing visible credentials matching domain+username are immediately marked admin_cred=1.
     """
     domain = (domain or "").strip()
     if not domain:
@@ -91,6 +94,7 @@ def upload_dal(
             WHERE workspace_id = ?
               AND admin_cred = 0
               AND admin_cred_locked = 0
+              AND hidden = 0
               AND EXISTS (
                 SELECT 1 FROM domain_admin_list dal
                 WHERE dal.workspace_id = credentials.workspace_id
@@ -125,7 +129,9 @@ def delete_dal_entry(workspace_id: int, domain: str, username: str):
 # If a second Body param is added here later, remove embed=True — FastAPI wraps automatically with multiple params.
 def clear_dal_ghosts(workspace_id: int = Body(..., embed=True)):
     """
-    Delete domain_admin_list entries that have no matching credential with a real password.
+    Delete domain_admin_list entries that have no matching visible credential with
+    a real password. Hidden credentials are treated as
+    non-existent — same semantics as get_pending_dal.
     Only removes 'ghost' (pending/unmatched) entries. Does NOT touch credentials.admin_cred.
     """
     with db_cursor() as cur:
@@ -139,6 +145,7 @@ def clear_dal_ghosts(workspace_id: int = Body(..., embed=True)):
                   AND LOWER(c.username) = LOWER(domain_admin_list.username)
                   AND c.password != ''
                   AND c.password != '<empty_password>'
+                  AND c.hidden = 0
               )
         """, (workspace_id,))
         deleted = cur.rowcount

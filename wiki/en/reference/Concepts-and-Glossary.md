@@ -67,12 +67,13 @@ See: **[Vulnerability Reference](../vulns/Vulnerability-Reference.md)**.
 
 ---
 
-## Three modules
+## Four modules
 
 | Module            | Icon | Purpose                                                                                                  |
 | ----------------- | ---- | -------------------------------------------------------------------------------------------------------- |
 | **NXC Collector** | 📡   | View/sort/manage synced data: hosts, credentials, vulnerabilities, admin tracking.                       |
 | **HashKiller**    | 🗡   | Global NTLM hash↔plaintext database; cracking and enrichment.                                            |
 | **Toolbox**       | ⚙    | Custom imports, spray export lists, operator environment configuration.                                  |
+| **Reports**       | 📄   | Workspace-level exports (ALL CREDS, ALL VULNS) and timeline.                                            |
 
 Continue reading: [Table of Contents](../Wiki%20-%20table%20of%20contents.md)

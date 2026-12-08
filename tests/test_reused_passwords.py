@@ -14,9 +14,13 @@ def _cred(cur, wid, domain, user, pw, credtype="plaintext", brut=None):
                 " VALUES(?,?,?,?,?,?,?)", (wid, "SMB", domain, user, pw, credtype, brut))
 
 
-def _custom(cur, wid, domain, login, pw, credtype="plaintext", url=None):
-    cur.execute("INSERT INTO custom_credentials(workspace_id,domain,login,password,credtype,url)"
-                " VALUES(?,?,?,?,?,?)", (wid, domain, login, pw, credtype, url))
+def _custom(cur, wid, domain, login, pw, credtype="plaintext", url=None, ip=None):
+    cur.execute("INSERT INTO custom_credentials(workspace_id,domain,login,password,credtype,url,ip)"
+                " VALUES(?,?,?,?,?,?,?)", (wid, domain, login, pw, credtype, url, ip))
+
+
+def _host(cur, wid, ip, hidden=0):
+    cur.execute("INSERT INTO hosts(workspace_id,ip,hidden) VALUES(?,?,?)", (wid, ip, hidden))
 
 
 def _dpapi(cur, wid, user, pw, url=None):
@@ -110,6 +114,43 @@ def test_custom_without_login(auth_client):
     rows = _find(wid)
     assert len(rows) == 1 and rows[0]["count"] == 2
     assert "(no login)" in rows[0]["accounts"]
+
+
+def test_custom_on_hidden_host_ip_excluded(auth_client):
+    # custom row whose ip matches a hidden host must not join the reuse group
+    wid = _ws("rp-hidden-custom")
+    with db.db_cursor() as cur:
+        _host(cur, wid, "10.55.0.1", hidden=1)
+        _cred(cur, wid, "CORP", "jdoe", "P@ss1")
+        _cred(cur, wid, "WS01", "admin", "P@ss1")
+        _custom(cur, wid, "APP", "svc", "P@ss1", ip="10.55.0.1")   # hidden host → excluded
+    rows = _find(wid)
+    assert len(rows) == 1
+    assert rows[0]["count"] == 2
+    assert set(rows[0]["accounts"]) == {"CORP\\jdoe", "WS01\\admin"}   # group remains, custom gone
+
+
+def test_custom_hidden_ip_can_drop_group_entirely(auth_client):
+    wid = _ws("rp-hidden-drop")
+    with db.db_cursor() as cur:
+        _host(cur, wid, "10.55.0.2", hidden=1)
+        _cred(cur, wid, "CORP", "jdoe", "P@ss1")
+        _custom(cur, wid, "APP", "svc", "P@ss1", ip="10.55.0.2")   # only other user of the secret
+    assert _find(wid) == []   # would be count=2 with the hidden custom row
+
+
+def test_custom_without_ip_and_visible_host_kept(auth_client):
+    # no-ip custom stays even with hidden hosts around; custom on a VISIBLE host stays too
+    wid = _ws("rp-custom-keep")
+    with db.db_cursor() as cur:
+        _host(cur, wid, "10.55.0.3", hidden=1)
+        _host(cur, wid, "10.55.0.4", hidden=0)
+        _cred(cur, wid, "CORP", "jdoe", "P@ss1")
+        _custom(cur, wid, "APP", "svc", "P@ss1", ip="10.55.0.4")   # visible host
+        _custom(cur, wid, "APP", "web", "P@ss1", ip=None)          # no ip at all
+    rows = _find(wid)
+    assert len(rows) == 1 and rows[0]["count"] == 3
+    assert set(rows[0]["accounts"]) == {"CORP\\jdoe", "APP\\svc", "APP\\web"}
 
 
 def test_reused_passwords_api_and_export(auth_client):
