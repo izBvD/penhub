@@ -82,6 +82,7 @@ nxc_collector --connection-test   # expect 200 OK
 ```bash
 nxc smb 10.10.10.0/24 -u alice -p Password1 -M collector_hosts   # MS17-010, coerce, WDigest…
 nxc smb dc01.corp.local -u alice -p Password1 -M collector_dc     # noPac, Zerologon
+nxc smb dc01.corp.local -u alice -p Password1 -M collector_enum_cve     # more vulns and CVE
 ```
 
 Results appear in **⚡ VULNS** after the next sync.
